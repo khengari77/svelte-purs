@@ -20,7 +20,8 @@
     "test:watch": "vitest"
   },
   "workspaces": [
-    "examples/demo"
+    "examples/demo",
+    "examples/blog"
   ],
   "keywords": [
     "svelte",

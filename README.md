@@ -125,13 +125,17 @@ npm test          # full test suite (vitest)
 npm run test:unit # parser + rewrite tests only
 ```
 
-The demo lives in `examples/demo` (a Vite + Svelte 4 app using the built
-`dist`):
+The examples live next to this repo and use the built `dist`:
 
 ```sh
 npm run build
-npm --workspace svelte-purs-demo run dev
+npm --workspace svelte-purs-demo run dev   # counter with derived-variable chains
+npm --workspace svelte-purs-blog run dev   # blog with live search + tag filtering
 ```
+
+The blog also shows how to pull additional PureScript registry packages into
+the build via the `extraDependencies` preprocessor option (`arrays`,
+`strings`).
 
 ## Limitations
 
