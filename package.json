@@ -1,0 +1,50 @@
+{
+  "name": "svelte-purs",
+  "version": "0.1.0",
+  "description": "A Svelte preprocessor for writing <script lang=\"purescript\"> blocks, with a monadic reactive DSL that compiles down to Svelte's $: reactive statements.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "purescript-lib",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:unit": "vitest run test/parser.test.ts test/rewrite.test.ts",
+    "test:watch": "vitest"
+  },
+  "workspaces": [
+    "examples/demo"
+  ],
+  "keywords": [
+    "svelte",
+    "purescript",
+    "preprocessor",
+    "reactive"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "esbuild": "^0.25.0",
+    "purescript": "^0.15.16",
+    "spago": "^1.0.4",
+    "tree-sitter": "^0.25.1",
+    "tree-sitter-purescript": "github:postsolar/tree-sitter-purescript"
+  },
+  "peerDependencies": {
+    "svelte": ">=4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "fast-check": "^4.9.0",
+    "jsdom": "^29.1.1",
+    "svelte": "^4.2.19",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}

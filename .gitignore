@@ -1,0 +1,9 @@
+node_modules/
+dist/
+output/
+.spago/
+.psa-stash/
+*.log
+.DS_Store
+node_modules/.cache/
+.svelte-purs-cache/

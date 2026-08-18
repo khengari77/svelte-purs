@@ -1,0 +1,4 @@
+package:
+  name: svelte-purs-reactive
+  dependencies:
+    - prelude
