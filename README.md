@@ -1,0 +1,147 @@
+# svelte-purs
+
+A Svelte preprocessor that lets you write your component logic in **PureScript**.
+`<script lang="purescript">` blocks are type-checked by the real `purs`
+compiler, bundled to ESM, and wired into Svelte's `<script>` and `$:`
+reactive statements — so the logic is real PureScript and the reactivity is
+real Svelte.
+
+```svelte
+<script lang="purescript">
+add :: Int -> Int -> Int
+add x y = x + y
+
+count :: ReactiveVar Int
+count = reactive (pure 0)
+
+doubled :: ReactiveVar Int
+doubled = reactive do
+  c <- read count
+  pure (c * 2)
+</script>
+
+<p>{count} × 2 = {doubled}</p>
+<button on:click={() => count = count + 1}>+1</button>
+<p>{add(2, 3)}</p>
+```
+
+## How it works
+
+1. The preprocessor parses the `<script lang="purescript">` source with a
+   tree-sitter grammar, falling back to a heuristic parser if the native
+   binding is unavailable on the platform.
+2. Each `reactive ...` declaration is rewritten into a plain top-level
+   PureScript function of its `read` dependencies. The module is compiled with
+   `purs`/`spago`, so any type error fails the build with a readable message.
+3. The compiled module is bundled with esbuild into a self-contained ESM file
+   and cached on disk (hashed by module source), so unchanged components skip
+   compilation entirely.
+4. `generateScript` emits the final script: a namespace import of the bundle,
+   `const` bindings for plain values and functions, a `let` for every
+   zero-dependency reactive variable, and a `$:` statement for every derived
+   one.
+
+## The reactive DSL
+
+Types for the DSL live in `purescript-lib/src/Svelte/Reactive.purs` and have
+real, type-checking `Monad` semantics (isomorphic to `Identity`). The
+preprocessor never runs this code — it pattern-matches the *source* — but
+because the semantics are real, a `reactive` block that doesn't type-check is
+caught by `purs` as a normal compiler error.
+
+### Reactive variables
+
+- `count :: ReactiveVar Int` — declare every reactive variable with its
+  `ReactiveVar T` type. The typed signature keeps the generated helper
+  monomorphic (without it, `purs` may eta-generalize the helper into a
+  typeclass-dict-taking function).
+- `x = reactive (pure 0)` — a *plain* reactive variable: its value can be
+  reassigned from markup, like a Svelte `let`. Reads from markup: `{count}`;
+  reassigns: `on:click={() => count = count + 1}`; `bind:value` works too.
+- `x = reactive do ... pure <expr>` — a *derived* variable: recomputes
+  whenever one of its `read` sources changes, like a Svelte `$:` statement.
+  You can read as many variables as you like:
+
+```purescript
+total :: ReactiveVar Int
+total = reactive do
+  d <- read doubled
+  o <- read offset
+  pure (d + o)
+```
+
+Derived variables transparently chain: `total` depends on `doubled`, which
+depends on `count`, and updating `count` recomputes both.
+
+### Plain bindings
+
+Top-level functions (e.g. `add x y = x + y`) and values are exported into the
+component's script as well. Multi-argument PureScript functions compile
+curried, so the preprocessor wraps them in an uncurrying adapter to allow flat
+calls from markup — `add(count, 1)`, not `add(count)(1)`.
+
+## Installation
+
+```sh
+npm install --save-dev svelte-purs
+```
+
+`svelte-purs` ships the `purescript` and `spago` npm binaries as dependencies,
+so no global PureScript toolchain is required. Bundles are cached under
+`<cwd>/node_modules/.cache/svelte-purs` (override with `cacheDir`).
+
+### Usage with Vite
+
+```js
+// vite.config.js
+import { svelte } from "@sveltejs/vite-plugin-svelte";
+import { purescript } from "svelte-purs";
+
+export default defineConfig({
+  plugins: [
+    svelte({
+      preprocess: [purescript()],
+    }),
+  ],
+  // The PureScript `lang` is unknown to esbuild, so Vite's dependency scan
+  // trips over it; skip prebundling and let the dev server transform on demand.
+  optimizeDeps: {
+    entries: [],
+  },
+});
+```
+
+### Usage with SvelteKit and others
+
+Any Svelte preprocessor configuration accepts the same group — add
+`purescript()` to your `preprocess` array.
+
+## Development
+
+```sh
+npm install
+npm run build     # compile TypeScript
+npm test          # full test suite (vitest)
+npm run test:unit # parser + rewrite tests only
+```
+
+The demo lives in `examples/demo` (a Vite + Svelte 4 app using the built
+`dist`):
+
+```sh
+npm run build
+npm --workspace svelte-purs-demo run dev
+```
+
+## Limitations
+
+- Every reactive variable should carry a `ReactiveVar T` type signature so the
+  generated helper stays monomorphic.
+- Reactive variables map to Svelte `let`/`$:` boundaries; arbitrary Svelte
+  reactivity beyond that (e.g. deep stores) is not modeled.
+- Requires a file on disk: components using `<script lang="purescript">` must
+  be processed with a `filename`.
+
+## License
+
+MIT
