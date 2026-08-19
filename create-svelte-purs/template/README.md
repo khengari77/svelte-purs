@@ -1,6 +1,6 @@
 # {{name}}
 
-A Svelte + PureScript app using [svelte-purs](https://github.com/owner/svelte-purs).
+A Svelte + PureScript app using [svelte-purs](https://github.com/khengari77/svelte-purs).
 
 ## Develop
 

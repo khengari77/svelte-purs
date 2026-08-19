@@ -17,7 +17,7 @@ Options:
   --source <spec>   The dependency spec written for "svelte-purs" in the
                     generated package.json. Defaults to "^0.1.0" (npm).
                     Before the package is published, point it at the repo:
-                    --source github:<owner>/svelte-purs
+                    --source github:khengari77/svelte-purs
   --force           Overwrite a non-empty target directory.
   --help            Show this message.`;
 
@@ -33,7 +33,7 @@ function parseArgs(argv) {
     } else if (arg === "--source") {
       const value = argv[++i];
       if (value === undefined) {
-        throw new Error("--source requires a value, e.g. --source github:owner/svelte-purs");
+        throw new Error("--source requires a value, e.g. --source github:khengari77/svelte-purs");
       }
       args.source = value;
     } else if (arg.startsWith("--source=")) {
@@ -131,7 +131,7 @@ async function main() {
   console.log(`    npm run dev`);
   console.log(`\n  svelte-purs is referenced as "${args.source}".`);
   if (args.source === "^0.1.0") {
-    console.log(`  Before svelte-purs is on npm, use --source github:<owner>/svelte-purs instead.`);
+    console.log(`  Before svelte-purs is on npm, use --source github:khengari77/svelte-purs instead.`);
   }
   console.log(`\n  Tip: give every reactive var a type, e.g. count :: ReactiveVar Int.\n`);
 }

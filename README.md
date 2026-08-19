@@ -40,7 +40,7 @@ preprocessor wired into `vite.config.js` and a small example component in
 repo instead of the registry:
 
 ```sh
-npm create svelte-purs@latest my-app --source github:<owner>/svelte-purs
+npm create svelte-purs@latest my-app --source github:khengari77/svelte-purs
 ```
 
 ## How it works
