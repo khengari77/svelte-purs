@@ -4,7 +4,7 @@ import { build } from "esbuild";
 import { JSDOM } from "jsdom";
 import fs from "node:fs";
 import path from "node:path";
-import { purescript } from "../src/index.js";
+import { purescript, type PreprocessOptions } from "../src/index.js";
 
 const CACHE_DIR = path.join(process.cwd(), "node_modules", ".cache", "svelte-purs-integration-test");
 const COMP_DIR = path.join(CACHE_DIR, "src");
@@ -62,11 +62,11 @@ function installDom(): JSDOM {
 // Bundles the compiled Svelte component (which imports the synthetic
 // PureScript bundle plus svelte/internal) into one self-contained ESM module
 // and executes it, mounting the component against the jsdom document.
-async function runComponent(source: string, filename: string = COMP_PATH) {
+async function runComponent(source: string, filename: string = COMP_PATH, opts: PreprocessOptions = {}) {
   fs.mkdirSync(COMP_DIR, { recursive: true });
   fs.writeFileSync(filename, source);
 
-  const preprocessed = await preprocess(source, purescript({ cacheDir: CACHE_DIR }), {
+  const preprocessed = await preprocess(source, purescript({ cacheDir: CACHE_DIR, ...opts }), {
     filename,
   });
   const { js } = compile(preprocessed.code, { filename, generate: "dom" });
@@ -87,10 +87,10 @@ async function runComponent(source: string, filename: string = COMP_PATH) {
   }) => { $destroy: () => void };
 }
 
-async function mount(source: string) {
+async function mount(source: string, opts: PreprocessOptions & { filename?: string } = {}) {
   const target = document.createElement("div");
   document.body.appendChild(target);
-  const Ctor = await runComponent(source);
+  const Ctor = await runComponent(source, opts.filename ?? COMP_PATH, opts);
   const component = new Ctor({ target });
   const read = (id: string) => target.querySelector(`#${id}`)!.textContent;
   return { target, component, read };
@@ -164,10 +164,185 @@ describe("integration: a real <script lang=\"purescript\"> component", () => {
         attributes: { lang: "purescript" },
         filename,
       };
-      await expect(purescript({ cacheDir: CACHE_DIR }).script(broken as never)).rejects.toThrow(
-        /TypesDoNotUnify|Could not match|compilation/i,
-      );
-    },
+await expect(purescript({ cacheDir: CACHE_DIR }).script(broken as never)).rejects.toThrow(
+      /TypesDoNotUnify|Could not match|compilation/i,
+    );
+  },
     120000,
   );
+});
+
+describe("purescriptLibDir: shared PureScript across components", () => {
+  const LIB_DIR = path.join(CACHE_DIR, "cart-lib");
+  const LIB_CART = path.join(LIB_DIR, "Data", "Cart.purs");
+  const COMP_PATH_LIB = path.join(COMP_DIR, "CartView.svelte");
+
+  const LIB_CART_SOURCE = `module Data.Cart where
+
+import Prelude
+
+pricesTotal :: Int -> Int -> Int
+pricesTotal price qty = price * qty
+
+shipping :: Int -> Int
+shipping subtotal
+  | subtotal >= 250 = 0
+  | otherwise = 15
+`;
+
+  const CART_VIEW = `
+<script lang="purescript">
+import Data.Cart (pricesTotal, shipping)
+
+qty :: ReactiveVar Int
+qty = reactive (pure 3)
+
+price :: ReactiveVar Int
+price = reactive (pure 100)
+
+subtotal :: ReactiveVar Int
+subtotal = reactive do
+  q <- read qty
+  p <- read price
+  pure (pricesTotal p q)
+
+total :: ReactiveVar Int
+total = reactive do
+  s <- read subtotal
+  pure (s + shipping s)
+</script>
+<p id="subtotal">{subtotal}</p>
+<p id="total">{total}</p>
+`;
+
+  const preprocessedSource = async (opts: PreprocessOptions) => {
+    const preprocessed = await preprocess(
+      CART_VIEW,
+      purescript({ cacheDir: CACHE_DIR, ...opts }),
+      { filename: COMP_PATH_LIB },
+    );
+    return preprocessed.code;
+  };
+
+  it("lets a component import a module from the shared lib", async () => {
+    installDom();
+    fs.mkdirSync(path.dirname(LIB_CART), { recursive: true });
+    fs.writeFileSync(LIB_CART, LIB_CART_SOURCE);
+
+    const { target, component, read } = await mount(CART_VIEW, {
+      purescriptLibDir: LIB_DIR,
+      filename: COMP_PATH_LIB,
+    });
+
+    expect(read("subtotal")).toBe("300");
+    expect(read("total")).toBe("300");
+
+    component.$destroy();
+    target.remove();
+  });
+
+  it("invalidates a component's bundle when the lib changes", async () => {
+    const before = await preprocessedSource({ purescriptLibDir: LIB_DIR });
+
+    fs.writeFileSync(LIB_CART, LIB_CART_SOURCE.replace(">= 250", ">= 9999"));
+
+    const after = await preprocessedSource({ purescriptLibDir: LIB_DIR });
+    expect(before).not.toEqual(after);
+
+    fs.writeFileSync(LIB_CART, LIB_CART_SOURCE);
+  });
+});
+
+describe("companion <script>: props and store bridges next to PureScript", () => {
+  const COMP_PATH_PROPS = path.join(COMP_DIR, "PropView.svelte");
+
+  const WITH_PROPS = `
+<script lang="purescript">
+greet :: String -> String
+greet name = "hi " <> name
+
+count :: ReactiveVar Int
+count = reactive (pure 0)
+</script>
+<script>
+  export let name = "world";
+  $: greeting = greet(name);
+</script>
+<p id="greeting">{greeting}</p>
+<p id="count">{count}</p>
+<button id="inc" on:click={() => count = count + 1}>+</button>
+`;
+
+  it("merges the companion script into a single <script> and supports props", async () => {
+    installDom();
+    const preprocessed = await preprocess(
+      WITH_PROPS,
+      purescript({ cacheDir: CACHE_DIR }),
+      { filename: COMP_PATH_PROPS },
+    );
+    expect((preprocessed.code.match(/<script/g) ?? []).length).toBe(1);
+    expect(preprocessed.code).toContain("export let name");
+    expect(preprocessed.code).toContain('import * as __purs');
+
+    const target = document.createElement("div");
+    document.body.appendChild(target);
+    fs.writeFileSync(COMP_PATH_PROPS, WITH_PROPS);
+    const { js } = compile(preprocessed.code, { filename: COMP_PATH_PROPS, generate: "dom" });
+    const result = await build({
+      stdin: { contents: js.code, resolveDir: COMP_DIR, sourcefile: COMP_PATH_PROPS, loader: "js" },
+      bundle: true,
+      format: "esm",
+      platform: "browser",
+      write: false,
+    });
+    const mod = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
+    const Ctor = mod.default;
+    const component = new Ctor({ target, props: { name: "Ada" } });
+
+    expect(target.querySelector("#greeting")!.textContent).toBe("hi Ada");
+    expect(target.querySelector("#count")!.textContent).toBe("0");
+
+    target.querySelector<HTMLButtonElement>("#inc")!.click();
+    await sleep();
+    expect(target.querySelector("#count")!.textContent).toBe("1");
+
+    component.$destroy();
+    target.remove();
+  });
+
+  it("leaves a <script context=\"module\"> block untouched", async () => {
+    const source = `
+<script context="module">
+  export const version = 3;
+</script>
+<script lang="purescript">
+count :: ReactiveVar Int
+count = reactive (pure 0)
+</script>
+<p id="count">{count}</p>
+`;
+    const preprocessed = await preprocess(source, purescript({ cacheDir: CACHE_DIR }), {
+      filename: path.join(COMP_DIR, "ModuleView.svelte"),
+    });
+    const instanceScripts = (preprocessed.code.match(/<script/g) ?? []).length;
+    expect(instanceScripts).toBe(2);
+    expect(preprocessed.code).toContain("export const version = 3");
+    expect(preprocessed.code).toContain("let count =");
+  });
+
+  it("rejects more than one companion instance script with a readable error", async () => {
+    const source = `
+<script lang="purescript">
+count :: ReactiveVar Int
+count = reactive (pure 0)
+</script>
+<script>export let a = 1;</script>
+<script>export let b = 2;</script>
+`;
+    await expect(
+      preprocess(source, purescript({ cacheDir: CACHE_DIR }), {
+        filename: path.join(COMP_DIR, "TooMany.svelte"),
+      }),
+    ).rejects.toThrow(/one instance-level/);
+  });
 });

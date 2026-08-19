@@ -136,6 +136,59 @@ export default defineConfig({
 Any Svelte preprocessor configuration accepts the same group — add
 `purescript()` to your `preprocess` array.
 
+## Sharing PureScript across components (`purescriptLibDir`)
+
+Each component's `<script lang="purescript">` is compiled as its own isolated
+module, so to reuse money/catalog/filtering logic across many components you
+put it in a **shared library directory** instead of duplicating it. Point the
+option at a folder of `.purs` modules and every component can `import` them
+directly.
+
+```js
+// vite.config.js
+svelte({
+  preprocess: [
+    purescript({
+      purescriptLibDir: "./src/lib", // any component may `import Data.Cart` etc.
+    }),
+  ],
+})
+```
+
+The library supports both a standard package layout (`./src/lib/src/**`) and a
+bare tree of module files (`./src/lib/Data/Cart.purs` → `module Data.Cart`).
+Modules in the library are type-checked together with every component on
+`npm run build`, and editing them invalidates the cached bundle of any
+component that (transitively) imports them. If a library module imports
+registry packages (e.g. `Data.Array`), list them in `extraDependencies` just
+like the component modules do.
+
+## Props and store bridges: a companion `<script>`
+
+Svelte 4 allows only one instance-level `<script>` per component. When you
+need `export let` props or a `$:` bridge to a Svelte store next to your
+PureScript, add a plain `<script>` alongside `<script lang="purescript">`;
+the preprocessor merges them into a single script before Svelte parses the
+component.
+
+```svelte
+<script lang="purescript">
+  lineTotal :: Int -> Int -> Int
+  lineTotal price qty = price * qty
+</script>
+
+<script>
+  export let price = 0;
+  export let qty = 1;
+  $: subtotal = lineTotal(price, qty); // calls the PureScript function
+</script>
+
+<p>{subtotal}</p>
+```
+
+`<script context="module">` blocks are left untouched; more than one companion
+instance script is an error.
+
 ## Development
 
 ```sh

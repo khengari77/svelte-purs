@@ -113,14 +113,81 @@ interface Workspace {
   bundleCacheDir: string;
 }
 
-function ensureWorkspace(cacheRoot: string, extraDependencies: string[]): Workspace {
+// -------------------------------------------------------------
+// User-authored shared library (`purescriptLibDir`)
+// -------------------------------------------------------------
+
+/**
+ * The root to walk when a lib dir is a standard spago package (contains
+ * `src/`) vs. a bare tree of module files mirroring module paths.
+ */
+function resolveLibWalkRoot(libDir: string): string {
+  const src = path.join(libDir, "src");
+  return fs.existsSync(src) && fs.statSync(src).isDirectory() ? src : libDir;
+}
+
+function collectPursFiles(root: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith(".purs")) out.push(full);
+    }
+  };
+  walk(root);
+  return out;
+}
+
+/**
+ * Copies every `.purs` file from the lib dir into the workspace's `src/`,
+ * preserving relative paths. spago compiles them alongside each component's
+ * own module, so a module like `Data/Cart.purs` becomes `import Data.Cart`
+ * inside any `<script lang="purescript">`.
+ */
+function syncLibSources(workspaceSrcDir: string, libDir?: string): void {
+  if (!libDir) return;
+  const root = resolveLibWalkRoot(libDir);
+  for (const file of collectPursFiles(root)) {
+    const rel = path.relative(root, file);
+    const target = path.join(workspaceSrcDir, rel);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(file, target);
+  }
+}
+
+/**
+ * Content hash of the lib dir, folded into each bundle's cache key. Without
+ * this, editing a shared module would return stale bundles for components
+ * whose own source never changed (the bundle cache short-circuits before
+ * spago runs).
+ */
+function libHash(libDir?: string): string {
+  if (!libDir || !fs.existsSync(libDir)) return "none";
+  const root = resolveLibWalkRoot(libDir);
+  const hasher = createHash("sha1");
+  for (const file of collectPursFiles(root).sort()) {
+    hasher.update(path.relative(root, file).split(path.sep).join("/"));
+    hasher.update("\0");
+    hasher.update(fs.readFileSync(file, "utf8"));
+    hasher.update("\0");
+  }
+  return hasher.digest("hex").slice(0, 16);
+}
+
+interface WorkspaceOptions {
+  extraDependencies?: string[];
+  purescriptLibDir?: string;
+}
+
+function ensureWorkspace(cacheRoot: string, opts: WorkspaceOptions = {}): Workspace {
   const dir = path.join(cacheRoot, "workspace");
   const bundleCacheDir = path.join(cacheRoot, "bundles");
   fs.mkdirSync(path.join(dir, "src"), { recursive: true });
   fs.mkdirSync(bundleCacheDir, { recursive: true });
 
   const relLibPath = path.relative(dir, PURESCRIPT_LIB_DIR).split(path.sep).join("/");
-  const deps = ["prelude", "svelte-purs-reactive", ...extraDependencies];
+  const deps = ["prelude", "svelte-purs-reactive", ...(opts.extraDependencies ?? [])];
   const spagoYaml = [
     "package:",
     "  name: svelte-purs-workspace",
@@ -137,6 +204,8 @@ function ensureWorkspace(cacheRoot: string, extraDependencies: string[]): Worksp
   if (!fs.existsSync(spagoYamlPath) || fs.readFileSync(spagoYamlPath, "utf8") !== spagoYaml) {
     fs.writeFileSync(spagoYamlPath, spagoYaml);
   }
+
+  syncLibSources(path.join(dir, "src"), opts.purescriptLibDir);
 
   return { dir, bundleCacheDir };
 }
@@ -229,7 +298,11 @@ export async function compilePurescriptModule(
   options: PreprocessOptions = {},
 ): Promise<CompileResult> {
   const cacheRoot = path.resolve(options.cacheDir ?? path.join(process.cwd(), "node_modules", ".cache", "svelte-purs"));
-  const { dir: workspaceDir, bundleCacheDir } = ensureWorkspace(cacheRoot, options.extraDependencies ?? []);
+  const libDir = options.purescriptLibDir ? path.resolve(options.purescriptLibDir) : undefined;
+  const { dir: workspaceDir, bundleCacheDir } = ensureWorkspace(cacheRoot, {
+    extraDependencies: options.extraDependencies,
+    purescriptLibDir: libDir,
+  });
 
   const contentHash = createHash("sha1")
     .update(req.moduleName)
@@ -237,6 +310,8 @@ export async function compilePurescriptModule(
     .update(req.moduleSource)
     .update("\0")
     .update(req.exportNames.join(","))
+    .update("\0")
+    .update(libHash(libDir))
     .digest("hex")
     .slice(0, 16);
   const bundlePath = path.join(bundleCacheDir, `${contentHash}.js`);
@@ -250,7 +325,18 @@ export async function compilePurescriptModule(
       return { bundlePath };
     }
 
-    const modulePath = path.join(workspaceDir, "src", `${req.moduleName}.purs`);
+    // Each component bundles independently, so stale component modules left
+    // behind by earlier compiles (edited or deleted components) must not sit
+    // in the workspace: spago compiles everything under src/ and a stale,
+    // now-broken module would fail every build that touches it. Clear the
+    // source tree and re-sync the user shared library (purescriptLibDir)
+    // plus the current component module.
+    const srcDir = path.join(workspaceDir, "src");
+    fs.rmSync(srcDir, { recursive: true, force: true });
+    fs.mkdirSync(srcDir, { recursive: true });
+    syncLibSources(srcDir, libDir);
+
+    const modulePath = path.join(srcDir, `${req.moduleName}.purs`);
     fs.writeFileSync(modulePath, req.moduleSource);
 
     await runSpagoBuild(workspaceDir);

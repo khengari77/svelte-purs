@@ -39,6 +39,12 @@ export interface PreprocessOptions {
   cacheDir?: string;
   /** Extra spago registry dependencies available to every component's PureScript, beyond `prelude`. */
   extraDependencies?: string[];
+  /** A directory of user-authored `.purs` modules, compiled alongside every
+   * component so any of them can `import` the modules. Supports a standard
+   * package layout (`<dir>/src/**`) or a bare tree of module files. A
+   * component's cached bundle is invalidated whenever the contents of this
+   * directory change. */
+  purescriptLibDir?: string;
 }
 
 export interface CompileResult {
