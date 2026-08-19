@@ -5,9 +5,11 @@ import { moduleNameForFile } from "./moduleName.js";
 import type { AnalyzedScript, PreprocessOptions } from "./types.js";
 
 export { analyzeScript, analyzeScriptHeuristic } from "./rewrite.js";
-export { compilePurescriptModule, PurescriptCompileError } from "./compiler.js";
+export { compilePurescriptModule, compileLibModule, PurescriptCompileError } from "./compiler.js";
 export { generateScript } from "./codegen.js";
 export { moduleNameForFile } from "./moduleName.js";
+export { purescriptLib } from "./vite.js";
+export type { PurescriptLibOptions } from "./vite.js";
 export type { AnalyzedScript, PreprocessOptions, ReactiveDecl, ReactiveRead } from "./types.js";
 
 interface ScriptPreprocessInput {

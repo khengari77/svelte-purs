@@ -163,6 +163,58 @@ component that (transitively) imports them. If a library module imports
 registry packages (e.g. `Data.Array`), list them in `extraDependencies` just
 like the component modules do.
 
+### Importing the same library from plain JS (`purescriptLib`)
+
+So far the shared library is only reachable from `<script lang="purescript">`.
+To call it from a **plain JS/TS script or module**, add the `purescriptLib`
+Vite plugin:
+
+```js
+// vite.config.js
+import { purescript, purescriptLib } from "svelte-purs/vite";
+
+export default {
+  plugins: [
+    svelte({
+      preprocess: [
+        purescript({
+          purescriptLibDir: "./src/lib",
+          extraDependencies: ["arrays", "maybe"],
+        }),
+      ],
+    }),
+    purescriptLib({
+      libDir: "./src/lib",
+      extraDependencies: ["arrays", "maybe"],
+    }),
+    // ...
+  ],
+};
+```
+
+The plugin must be told about the same directory (`libDir` = the shared
+library, `cacheDir` and `extraDependencies` must match the preprocessor), and
+it compiles each PureScript module as a bundle that you resolve with a
+`svelte-purs:` import:
+
+```js
+// money.js
+import { products, findProduct, formatPrice } from "svelte-purs:Data.Products";
+
+findProduct("b")(products); // { sku: 'b', name: 'Linen Shirt', price: 45 }
+```
+
+Two things to know:
+
+- PureScript functions are **curried**, so a two-argument function from
+  PureScript is called as `fn(arg1)(arg2)` from JS.
+- Bunched bundles are cached under the Vite cache dir and invalidated whenever
+  any library module changes. Editing library `.purs` files triggers a full
+  page reload (the plugin cannot cheaply map a changed library module to the
+  modules that depend on it). The type of a value is the PureScript type —
+  records stay plain objects, `Maybe` values arrive as `Just`/`Nothing`
+  instances.
+
 ## Props and store bridges: a companion `<script>`
 
 Svelte 4 allows only one instance-level `<script>` per component. When you
@@ -204,11 +256,16 @@ The examples live next to this repo and use the built `dist`:
 npm run build
 npm --workspace svelte-purs-demo run dev   # counter with derived-variable chains
 npm --workspace svelte-purs-blog run dev   # blog with live search + tag filtering
+npm --workspace svelte-purs-lib-import run dev   # shared lib used from PureScript and JS
 ```
 
 The blog also shows how to pull additional PureScript registry packages into
 the build via the `extraDependencies` preprocessor option (`arrays`,
 `strings`).
+
+The `svelte-purs-lib-import` example wires up a shared library directory that
+is consumed **both** from a component's `<script lang="purescript">` and from
+plain JS via the `purescriptLib` Vite plugin:
 
 ## Limitations
 

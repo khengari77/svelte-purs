@@ -23,7 +23,8 @@
   "workspaces": [
     "create-svelte-purs",
     "examples/demo",
-    "examples/blog"
+    "examples/blog",
+    "examples/lib-import"
   ],
   "keywords": [
     "svelte",

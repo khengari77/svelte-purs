@@ -324,20 +324,7 @@ export async function compilePurescriptModule(
     if (fs.existsSync(bundlePath)) {
       return { bundlePath };
     }
-
-    // Each component bundles independently, so stale component modules left
-    // behind by earlier compiles (edited or deleted components) must not sit
-    // in the workspace: spago compiles everything under src/ and a stale,
-    // now-broken module would fail every build that touches it. Clear the
-    // source tree and re-sync the user shared library (purescriptLibDir)
-    // plus the current component module.
-    const srcDir = path.join(workspaceDir, "src");
-    fs.rmSync(srcDir, { recursive: true, force: true });
-    fs.mkdirSync(srcDir, { recursive: true });
-    syncLibSources(srcDir, libDir);
-
-    const modulePath = path.join(srcDir, `${req.moduleName}.purs`);
-    fs.writeFileSync(modulePath, req.moduleSource);
+    prepareSources(path.join(workspaceDir, "src"), libDir, req);
 
     await runSpagoBuild(workspaceDir);
 
@@ -348,6 +335,122 @@ export async function compilePurescriptModule(
         ? `export { ${req.exportNames.join(", ")} } from ${JSON.stringify(moduleOutputDir)};\n`
         : "export {};\n";
     fs.writeFileSync(entryPath, entrySource);
+
+    try {
+      await esbuild.build({
+        entryPoints: [entryPath],
+        bundle: true,
+        format: "esm",
+        platform: "browser",
+        outfile: bundlePath,
+      });
+    } finally {
+      fs.rmSync(entryPath, { force: true });
+    }
+
+    return { bundlePath };
+  });
+}
+
+/**
+ * Prepares `src/` for a single spago build: clears every previous module file
+ * (components compile one-at-a-time and stale, now-broken modules would fail
+ * later builds), re-syncs the user shared library, then writes the (optional)
+ * component module that is the subject of this build.
+ */
+function prepareSources(srcDir: string, libDir: string | undefined, component?: CompileRequest): void {
+  fs.rmSync(srcDir, { recursive: true, force: true });
+  fs.mkdirSync(srcDir, { recursive: true });
+  syncLibSources(srcDir, libDir);
+  if (component) {
+    fs.writeFileSync(path.join(srcDir, `${component.moduleName}.purs`), component.moduleSource);
+  }
+}
+
+const MODULE_NAME_RE = /^[A-Z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)*$/;
+
+/**
+ * Returns the `*.purs` file path inside the user lib that declares
+ * `module <moduleName>`, or `null` when no such module exists.
+ */
+function findLibModuleFile(libDir: string, moduleName: string): string | null {
+  const root = resolveLibWalkRoot(path.resolve(libDir));
+  const rel = moduleName.split(".").join(path.sep) + ".purs";
+  const candidate = path.join(root, rel);
+  if (fs.existsSync(candidate)) return candidate;
+  return null;
+}
+
+function availableLibModules(libDir: string): string[] {
+  const root = resolveLibWalkRoot(path.resolve(libDir));
+  return collectPursFiles(root)
+    .map((file) => path.relative(root, file).split(path.sep).join(".").replace(/\.purs$/, ""))
+    .sort();
+}
+
+/**
+ * Compiles a module from the user shared library (`purescriptLibDir`) and
+ * returns a self-contained ESM bundle exposing that module's top-level names
+ * via `export *`. Used to surface PureScript values to plain JavaScript (the
+ * `purescriptLib` Vite plugin). Cached under `<cacheDir>/lib-esm/`, keyed by
+ * the library content hash so editing a shared module invalidates it.
+ */
+export async function compileLibModule(
+  moduleName: string,
+  options: { cacheDir?: string; purescriptLibDir?: string; extraDependencies?: string[] } = {},
+): Promise<CompileResult> {
+  if (!MODULE_NAME_RE.test(moduleName)) {
+    throw new PurescriptCompileError(
+      `svelte-purs: "${moduleName}" is not a valid PureScript module name for a library import. ` +
+        "Expected a dotted name like Data.Products.",
+    );
+  }
+  if (!options.purescriptLibDir) {
+    throw new PurescriptCompileError(
+      'svelte-purs: purescriptLibDir is required to compile a library module. Pass it to purescriptLib({ libDir }) ' +
+        "and purescript({ purescriptLibDir }) in your vite config.",
+    );
+  }
+  const libDir = path.resolve(options.purescriptLibDir);
+  if (!findLibModuleFile(libDir, moduleName)) {
+    const available = availableLibModules(libDir);
+    const list = available.length > 0 ? `\nAvailable modules:\n  ${available.join("\n  ")}` : "\nThe library directory is empty.";
+    throw new PurescriptCompileError(
+      `svelte-purs: no module "${moduleName}" in the library.${list}`,
+    );
+  }
+
+  const cacheRoot = path.resolve(options.cacheDir ?? path.join(process.cwd(), "node_modules", ".cache", "svelte-purs"));
+  const { dir: workspaceDir } = ensureWorkspace(cacheRoot, {
+    extraDependencies: options.extraDependencies,
+    purescriptLibDir: libDir,
+  });
+
+  const hash = libHash(libDir);
+  const libEsmDir = path.join(cacheRoot, "lib-esm");
+  fs.mkdirSync(libEsmDir, { recursive: true });
+  const bundlePath = path.join(libEsmDir, `${moduleName}-${hash}.js`);
+  if (fs.existsSync(bundlePath)) {
+    return { bundlePath };
+  }
+
+  return serialized(async () => {
+    if (fs.existsSync(bundlePath)) {
+      return { bundlePath };
+    }
+    prepareSources(path.join(workspaceDir, "src"), libDir);
+
+    await runSpagoBuild(workspaceDir);
+
+    const moduleOutputDir = path.join(workspaceDir, "output", moduleName, "index.js");
+    if (!fs.existsSync(moduleOutputDir)) {
+      throw new PurescriptCompileError(
+        `svelte-purs: spago built successfully but produced no "output/${moduleName}/index.js". ` +
+          `Does "${moduleName}" declare the right module name?`,
+      );
+    }
+    const entryPath = path.join(libEsmDir, `${moduleName}-${hash}.entry.mjs`);
+    fs.writeFileSync(entryPath, `export * from ${JSON.stringify(moduleOutputDir)};\n`);
 
     try {
       await esbuild.build({
