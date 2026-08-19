@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import fs from "node:fs";
@@ -25,6 +25,87 @@ function resolveBinary(pkgName: string, binKey: string): string {
     );
   }
   return path.join(pkgDir, bin);
+}
+
+/**
+ * Runs `<purs> --version` once so the toolchain fails fast (inside our code,
+ * with a readable message) instead of letting spago report a bare
+ * "Failed to find purs" later. Returns the compiler version.
+ */
+export function probePurs(pursBin: string): string {
+  try {
+    const out = execFileSync(pursBin, ["--version"], { encoding: "utf8" });
+    return out.trim().split("\n", 1)[0].trim();
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new PurescriptCompileError(
+      [
+        "svelte-purs: could not run the PureScript compiler bundled with the `purescript` npm package.",
+        `resolved compiler: ${pursBin}`,
+        "",
+        detail,
+      ].join("\n"),
+    );
+  }
+}
+
+export function stagePursToolchain(workspaceDir: string, pursBin: string): string {
+  const pursBinDir = path.join(workspaceDir, ".bin");
+  fs.mkdirSync(pursBinDir, { recursive: true });
+  const isWin = process.platform === "win32";
+  const pursEntry = path.join(pursBinDir, isWin ? "purs.exe" : "purs");
+
+  let needsStage = !fs.existsSync(pursEntry);
+  if (!needsStage) {
+    if (isWin) {
+      needsStage = fs.statSync(pursEntry).size !== fs.statSync(pursBin).size;
+    } else {
+      try {
+        needsStage = fs.realpathSync(pursEntry) !== pursBin;
+      } catch {
+        needsStage = true;
+      }
+    }
+  }
+  if (needsStage) {
+    try {
+      fs.rmSync(pursEntry, { force: true });
+    } catch {
+      // best-effort; the write below overwrites anyway
+    }
+    if (isWin) {
+      fs.copyFileSync(pursBin, pursEntry);
+    } else {
+      try {
+        fs.symlinkSync(pursBin, pursEntry);
+      } catch {
+        fs.copyFileSync(pursBin, pursEntry);
+        fs.chmodSync(pursEntry, 0o755);
+      }
+    }
+  }
+
+  return pursBinDir;
+}
+
+/** Turns a raw spago failure into an actionable message where possible. */
+function annotateFailure(text: string, workspaceDir: string): string {
+  if (/Failed to find purs/.test(text)) {
+    return [
+      text,
+      "",
+      `svelte-purs stages the bundled \`purs\` compiler into ${workspaceDir}; spago could still not find it.`,
+      "Delete the svelte-purs cache directory (default <cwd>/node_modules/.cache/svelte-purs) and rebuild.",
+    ].join("\n");
+  }
+  if (/No spago\.yaml/.test(text)) {
+    return [
+      text,
+      "",
+      `svelte-purs expects its compile workspace at ${workspaceDir}; if it looks corrupted, delete the cache directory and rebuild.`,
+    ].join("\n");
+  }
+  return text;
 }
 
 interface Workspace {
@@ -83,15 +164,16 @@ function runSpagoBuild(workspaceDir: string): Promise<void> {
   const pursBin = resolveBinary("purescript", "purs");
   const spagoBin = resolveBinary("spago", "spago");
 
+  // Fail fast (in our own code, with a readable message) if the bundled
+  // compiler cannot run at all, before spago gets a chance to print its bare
+  // "Failed to find purs" probe error.
+  probePurs(pursBin);
+
   // The `purescript` npm package ships the compiler as `purs.bin`, but spago
   // looks for a `purs` executable on PATH. Expose it through a private `.bin`
-  // directory in the workspace rather than mutating node_modules.
-  const pursBinDir = path.join(workspaceDir, ".bin");
-  fs.mkdirSync(pursBinDir, { recursive: true });
-  const pursLink = path.join(pursBinDir, "purs");
-  if (!fs.existsSync(pursLink)) {
-    fs.symlinkSync(pursBin, pursLink);
-  }
+  // directory in the workspace rather than mutating node_modules. spago must
+  // run with cwd inside the workspace, where its spago.yaml lives.
+  const pursBinDir = stagePursToolchain(workspaceDir, pursBin);
 
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [spagoBin, "build", "--json-errors"], {
@@ -102,12 +184,14 @@ function runSpagoBuild(workspaceDir: string): Promise<void> {
     let stderr = "";
     child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
     child.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
-    child.on("error", reject);
+    child.on("error", (err) =>
+      reject(new PurescriptCompileError(`svelte-purs: failed to start spago (${spagoBin}).\n${err.message}`)),
+    );
     child.on("close", (code) => {
       if (code === 0) {
         resolve();
       } else {
-        reject(new PurescriptCompileError(formatSpagoError(stdout, stderr)));
+        reject(new PurescriptCompileError(annotateFailure(formatSpagoError(stdout, stderr), workspaceDir)));
       }
     });
   });
