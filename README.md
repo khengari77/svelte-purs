@@ -25,6 +25,24 @@ doubled = reactive do
 <p>{add(2, 3)}</p>
 ```
 
+## Quick start
+
+```sh
+npm create svelte-purs@latest my-app
+cd my-app
+npm install
+npm run dev
+```
+
+That scaffolds a ready-to-run Vite + Svelte project with the `purescript()`
+preprocessor wired into `vite.config.js` and a small example component in
+`src/App.svelte`. Until `svelte-purs` is on npm, point the scaffold at the
+repo instead of the registry:
+
+```sh
+npm create svelte-purs@latest my-app --source github:<owner>/svelte-purs
+```
+
 ## How it works
 
 1. The preprocessor parses the `<script lang="purescript">` source with a
@@ -89,6 +107,8 @@ npm install --save-dev svelte-purs
 `svelte-purs` ships the `purescript` and `spago` npm binaries as dependencies,
 so no global PureScript toolchain is required. Bundles are cached under
 `<cwd>/node_modules/.cache/svelte-purs` (override with `cacheDir`).
+
+> New project? `npm create svelte-purs@latest` does all of this for you.
 
 ### Usage with Vite
 

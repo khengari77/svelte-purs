@@ -1,0 +1,26 @@
+{
+  "name": "create-svelte-purs",
+  "version": "0.1.0",
+  "description": "Scaffold a Svelte + PureScript project with the svelte-purs preprocessor wired up.",
+  "type": "module",
+  "bin": {
+    "create-svelte-purs": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "template"
+  ],
+  "scripts": {
+    "test": "node ./index.js --help"
+  },
+  "keywords": [
+    "svelte",
+    "purescript",
+    "scaffold",
+    "create"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  }
+}
