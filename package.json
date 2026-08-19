@@ -15,6 +15,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "prepare": "npm run build",
     "test": "vitest run",
     "test:unit": "vitest run test/parser.test.ts test/rewrite.test.ts",
     "test:watch": "vitest"
