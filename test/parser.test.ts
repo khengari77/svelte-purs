@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { classifyChunk, parseReactiveDecl, splitTopLevelChunks } from "../src/parser.js";
+import {
+  buildHelperSource,
+  classifyChunk,
+  extractImports,
+  parseReactiveDecl,
+  splitTopLevelChunks,
+} from "../src/parser.js";
+import type { ReactiveDecl } from "../src/types.js";
 
 describe("splitTopLevelChunks", () => {
   it("splits declarations on the offside rule", () => {
@@ -99,5 +106,87 @@ describe("parseReactiveDecl", () => {
 
   it("rejects a mismatched name", () => {
     expect(parseReactiveDecl("count = reactive (pure 0)", "other")).toBeNull();
+  });
+});
+
+describe("buildHelperSource", () => {
+  it("types each helper parameter from its read source's inner type", () => {
+    const decl: ReactiveDecl = {
+      name: "msg",
+      helperName: "svelteReactive_msg",
+      reads: [
+        { boundVar: "c", sourceVar: "count", innerType: "Int" },
+        { boundVar: "n", sourceVar: "name", innerType: "String" },
+      ],
+      tailExpr: "(show c <> n)",
+      declaredType: "ReactiveVar String",
+    };
+    const out = buildHelperSource(decl);
+    expect(out).toContain("svelteReactive_msg :: Int -> String -> String");
+    expect(out).toContain("svelteReactive_msg c n = (show c <> n)");
+  });
+
+  it("falls back to the declared inner type for reads without a signature", () => {
+    const decl: ReactiveDecl = {
+      name: "total",
+      helperName: "svelteReactive_total",
+      reads: [{ boundVar: "v", sourceVar: "ghost" }],
+      tailExpr: "(v + 1)",
+      declaredType: "ReactiveVar Int",
+    };
+    expect(buildHelperSource(decl).startsWith("svelteReactive_total :: Int -> Int")).toBe(true);
+  });
+
+  it("emits no signature for an unsigned binding even when reads are typed", () => {
+    const decl: ReactiveDecl = {
+      name: "out",
+      helperName: "svelteReactive_out",
+      reads: [{ boundVar: "v", sourceVar: "other", innerType: "Int" }],
+      tailExpr: "(v)",
+    };
+    const out = buildHelperSource(decl);
+    expect(out.startsWith("svelteReactive_out ::")).toBe(false);
+    expect(out).toContain("svelteReactive_out v = (v)");
+  });
+
+  it("emits no signature for initializers", () => {
+    const decl: ReactiveDecl = {
+      name: "count",
+      helperName: "svelteReactive_count",
+      reads: [],
+      tailExpr: "0",
+    };
+    expect(buildHelperSource(decl)).toBe("svelteReactive_count = 0");
+  });
+});
+
+describe("extractImports", () => {
+  it("records unqualified names and qualified aliases", () => {
+    const fragment = [
+      "import Data.Cart (pricesTotal, shipping)",
+      "import Data.Money as Money",
+      "import Data (goldPrice)",
+      "x = reactive (pure 1)",
+    ].join("\n");
+    expect(extractImports(fragment)).toEqual({
+      named: [
+        { name: "pricesTotal", module: "Data.Cart" },
+        { name: "shipping", module: "Data.Cart" },
+        { name: "goldPrice", module: "Data" },
+      ],
+      namespaces: [{ module: "Data.Money", alias: "Money" }],
+    });
+  });
+
+  it("ignores bare imports and non-import lines", () => {
+    const fragment = ["module not at top", "import Data.Map", "import Prelude"].join("\n");
+    expect(extractImports(fragment)).toEqual({ named: [], namespaces: [] });
+  });
+
+  it("skips multi-line import lists without mishandling the fragment", () => {
+    const fragment = ["import Data.Cart", "  (pricesTotal,", "   shipping)", "y = 2"].join("\n");
+    // The single-line scanner does not support the wrapped list: no markup
+    // names are claimed, but the module is still compiled by spago.
+    expect(extractImports(fragment).named).toEqual([]);
   });
 });

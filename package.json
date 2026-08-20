@@ -43,6 +43,7 @@
   "license": "MIT",
   "dependencies": {
     "esbuild": "^0.25.0",
+    "htmlparser2": "^10.1.0",
     "purescript": "^0.15.16",
     "spago": "^1.0.4",
     "tree-sitter": "^0.25.1",

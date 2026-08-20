@@ -2,8 +2,13 @@ import {
   buildHelperSource,
   classifyChunk,
   declaredTypeFromSignature,
+  extractImports,
+  inferReadInnerTypes,
+  operatorSignatureWarning,
+  overstepWarning,
   parseReactiveDecl,
   splitTopLevelChunks,
+  tailHasInfixOperator,
 } from "./parser.js";
 import { analyzeScriptWithTreeSitter } from "./treeSitter.js";
 import type { AnalyzedScript, ReactiveDecl } from "./types.js";
@@ -36,6 +41,7 @@ export function analyzeScriptHeuristic(fragment: string, moduleName: string): An
     if (declared !== null) declaredTypes.set(m[1], declared);
   }
 
+  const warnings: string[] = [];
   for (const chunk of chunks) {
     if (chunk.kind !== "binding") continue;
     const parsed = parseReactiveDecl(chunk.text, chunk.name);
@@ -45,15 +51,33 @@ export function analyzeScriptHeuristic(fragment: string, moduleName: string): An
         helperName: `svelteReactive_${parsed.name}`,
         declaredType: declaredTypes.get(parsed.name),
       });
-    } else if (!seenPlain.has(chunk.name)) {
-      seenPlain.add(chunk.name);
-      plainNames.push(chunk.name);
-      if (chunk.params.length > 0) functions.push(chunk.name);
+    } else {
+      if (/^\s*[a-zA-Z_][a-zA-Z0-9_']*\s*=\s*reactive\b/.test(chunk.text)) {
+        warnings.push(overstepWarning(chunk.name));
+      }
+      if (!seenPlain.has(chunk.name)) {
+        seenPlain.add(chunk.name);
+        plainNames.push(chunk.name);
+        if (chunk.params.length > 0) functions.push(chunk.name);
+      }
     }
   }
 
-  const body = chunks.map((c) => c.text).join("\n\n");
+  inferReadInnerTypes(reactiveDecls, declaredTypes);
+  for (const decl of reactiveDecls) {
+    if (decl.reads.length > 0 && !decl.declaredType && tailHasInfixOperator(decl.tailExpr)) {
+      warnings.push(operatorSignatureWarning(decl.name));
+    }
+  }
+
+  // The fragment goes into the synthesized module verbatim (leading/trailing
+  // blank lines trimmed) so spago's line numbers map 1:1 back to `<script
+  // lang="purescript">` source lines. The chunk analysis above is only for
+  // classification; re-joining normalized whitespace would break that mapping.
+  const body = fragment.trim();
   const helpers = reactiveDecls.map(helperSource).join("\n\n");
+  const imports = extractImports(fragment);
+  const reExports = imports.named.map((imp) => `svelteImport_${imp.name} = ${imp.name}`).join("\n");
   const moduleSource = [
     `module ${moduleName} where`,
     "",
@@ -61,10 +85,11 @@ export function analyzeScriptHeuristic(fragment: string, moduleName: string): An
     "",
     body.trim(),
     ...(helpers ? ["", helpers] : []),
+    ...(reExports ? ["", reExports] : []),
     "",
   ].join("\n");
 
-  return { moduleSource, moduleName, reactiveDecls, plainNames, functions };
+  return { moduleSource, moduleName, reactiveDecls, plainNames, functions, warnings, imports };
 }
 
 /**

@@ -3,6 +3,10 @@ export interface ReactiveRead {
   boundVar: string;
   /** The reactive variable being read. Must be a simple identifier. */
   sourceVar: string;
+  /** The inner type (`ReactiveVar T` -> `T`) of `sourceVar`, when its signature
+   * is visible in the same fragment. Lets the synthetic helper type each
+   * parameter from its source rather than assuming it matches the result. */
+  innerType?: string;
 }
 
 export interface ReactiveDecl {
@@ -32,6 +36,13 @@ export interface AnalyzedScript {
    * compiles these curried, so codegen wraps them in an uncurrying adapter to
    * allow flat JS calls like `add(count, 1)`. */
   functions: string[];
+  /** Non-fatal diagnostics to surface to the author (e.g. a reactive binding
+   * that had to be demoted to a plain export). Printed by the preprocessor. */
+  warnings?: string[];
+  /** Imported names/namespaces that should also be reachable from Svelte
+   * markup, not just inside PureScript expressions. Populated only for the
+   * single-line import forms the preprocessor understands. */
+  imports?: { named: { name: string; module: string }[]; namespaces: { module: string; alias: string }[] };
 }
 
 export interface PreprocessOptions {

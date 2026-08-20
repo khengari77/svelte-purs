@@ -96,11 +96,104 @@ export function reactiveInnerType(declaredType: string): string | null {
 }
 
 /**
+ * Fills each read's optional `innerType` from the declared inner type of its
+ * source var (`ReactiveVar Int` -> `Int`), when visible in the same fragment.
+ * Both analyzers call this so `buildHelperSource` can type each helper
+ * parameter from its source rather than assuming the declared output type.
+ */
+export function inferReadInnerTypes(decls: ReactiveDecl[], declaredTypes: Map<string, string>): void {
+  for (const decl of decls) {
+    for (const read of decl.reads) {
+      const declared = declaredTypes.get(read.sourceVar);
+      const inner = declared ? reactiveInnerType(declared) : null;
+      if (inner) read.innerType = inner;
+    }
+  }
+}
+
+/** True when the tail is an infix application (space-delimited operator). */
+export function tailHasInfixOperator(tailExpr: string): boolean {
+  return /\s[!#$%&*+./<=>?@^|~:-]+\s/.test(tailExpr);
+}
+
+export interface ImportedName {
+  name: string;
+  module: string;
+}
+
+export interface NamespaceImport {
+  module: string;
+  alias: string;
+}
+
+export interface Imports {
+  /** Unqualified names pulled in by `import M (a, b)`, usable in markup. */
+  named: ImportedName[];
+  /** Qualified `import M as X` aliases, surfaced as JS namespaces in markup. */
+  namespaces: NamespaceImport[];
+}
+
+const IMPORT_HEAD_RE =
+  /^import\s+([A-Z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_']*))?/;
+
+/**
+ * Records how a fragment pulls in external modules for markup use. `import
+ * Data.Cart (pricesTotal)` surfaces `pricesTotal` as a script value; `import
+ * Data.Money as Money` surfaces `Money.…` as a JS namespace. Basic single-line
+ * forms only -- leading/middle parentheses spanning lines and `hiding` clauses
+ * are left to spago and simply won't be available in markup.
+ */
+export function extractImports(fragment: string): Imports {
+  const named: ImportedName[] = [];
+  const namespaces: NamespaceImport[] = [];
+  for (const rawLine of fragment.split("\n")) {
+    const line = rawLine.trim();
+    const m = line.match(IMPORT_HEAD_RE);
+    if (!m) continue;
+    const module = m[1];
+    const rest = line.slice(m[0].length).trim();
+    if (rest.startsWith("(")) {
+      const close = rest.indexOf(")");
+      if (close === -1) continue;
+      const list = rest.slice(1, close);
+      for (const raw of list.split(",")) {
+        const item = raw.trim();
+        if (/^[a-z_][a-zA-Z0-9_']*$/.test(item)) named.push({ name: item, module });
+      }
+      continue;
+    }
+    if (m[2]) {
+      if (/^[A-Za-z_][A-Za-z0-9_']*$/.test(m[2])) namespaces.push({ module, alias: m[2] });
+      continue;
+    }
+  }
+  return { named, namespaces };
+}
+
+export function overstepWarning(name: string): string {
+  return (
+    `svelte-purs: "${name}" starts with \`reactive\` but uses a form the restricted ` +
+    "DSL cannot translate yet (case/let, conditionals, nested do-blocks or non-`pure` tails). " +
+    `It was exported as a plain PureScript value, so Svelte markup is not reactive to it. ` +
+    "Supported: `reactive (pure e)`, `reactive $ pure e`, `reactive do { v <- read x; pure e }`."
+  );
+}
+
+export function operatorSignatureWarning(name: string): string {
+  return (
+    `svelte-purs: reactive binding "${name}" has no type signature and its tail uses an infix operator. ` +
+    "Without `name :: ReactiveVar T` the helper compiles under a typeclass constraint (Semiring/Semigroup/...) " +
+    "that JavaScript cannot supply at runtime. Add a signature to make it work."
+  );
+}
+
+/**
  * Renders a synthetic `svelteReactive_<name>` helper declaration. Helpers with
- * `read` dependencies get a concrete arrow signature built from the decl's
- * declared inner type (`ReactiveVar Int` -> `Int -> ... -> Int`); without it
- * `purs` would generalize the fresh parameters to a `Semiring a => ...` type
- * and emit a typeclass-dict-taking function that Svelte cannot call directly.
+ * `read` dependencies get a concrete arrow signature so `purs` does not
+ * generalize them. Each parameter's type comes from its read source's declared
+ * inner type (`read countV :: ReactiveVar Int` -> `Int`) so mixed-type reactive
+ * chains compile; without a signature for the binding itself the return type
+ * cannot be pinned, so no signature is emitted.
  */
 export function buildHelperSource(decl: ReactiveDecl): string {
   const binding =
@@ -108,10 +201,10 @@ export function buildHelperSource(decl: ReactiveDecl): string {
       ? `${decl.helperName} = ${decl.tailExpr}`
       : `${decl.helperName} ${decl.reads.map((r) => r.boundVar).join(" ")} = ${decl.tailExpr}`;
   if (decl.reads.length === 0 || !decl.declaredType) return binding;
-  const inner = reactiveInnerType(decl.declaredType);
-  if (!inner) return binding;
-  const arrow: string = decl.reads.map(() => inner).join(" -> ");
-  return `${decl.helperName} :: ${arrow} -> ${inner}\n${binding}`;
+  const ownInner = reactiveInnerType(decl.declaredType);
+  if (!ownInner) return binding;
+  const argTypes = decl.reads.map((read) => read.innerType ?? ownInner);
+  return `${decl.helperName} :: ${[...argTypes, ownInner].join(" -> ")}\n${binding}`;
 }
 
 /** Extracts the `<expr>` from a `pure <expr>` (optionally `pure $ <expr>`) tail, to end of line. */

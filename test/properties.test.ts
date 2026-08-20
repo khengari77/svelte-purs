@@ -156,8 +156,8 @@ describe("property: structural invariants of analyzeScript", () => {
             tailExpr: `(m ${m.op1} ${lit(m.c)})`,
           });
           expect(byName.get("out2")?.reads).toEqual([
-            { boundVar: "m", sourceVar: "r1" },
-            { boundVar: "n", sourceVar: "r2" },
+            { boundVar: "m", sourceVar: "r1", innerType: "Int" },
+            { boundVar: "n", sourceVar: "r2", innerType: "Int" },
           ]);
           expect(byName.get("out2")?.tailExpr).toBe(`((m ${m.op2} ${lit(m.d)}) * (n * ${lit(m.e)}))`);
           expect(analyzed.plainNames).toEqual(["add"]);

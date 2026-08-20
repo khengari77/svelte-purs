@@ -91,12 +91,53 @@ total = reactive do
 Derived variables transparently chain: `total` depends on `doubled`, which
 depends on `count`, and updating `count` recomputes both.
 
+Each `read` parameter of the generated helper is typed from its source
+binding's signature, so mixed-type chains work naturally:
+
+```purescript
+name :: ReactiveVar String
+name = reactive (pure "alice")
+
+msg :: ReactiveVar String
+msg = reactive do
+  n <- read name
+  c <- read count   -- `count` is a ReactiveVar Int
+  pure (show c <> ":" <> n)
+```
+
 ### Plain bindings
 
 Top-level functions (e.g. `add x y = x + y`) and values are exported into the
 component's script as well. Multi-argument PureScript functions compile
 curried, so the preprocessor wraps them in an uncurrying adapter to allow flat
 calls from markup — `add(count, 1)`, not `add(count)(1)`.
+
+### Imported names in markup
+
+Names pulled in by an `import` are also exposed to Svelte markup, not just to
+PureScript expressions. Both forms work:
+
+```svelte
+<script lang="purescript">
+import Data.Cart (pricesTotal)   -- named import -> plain markup value
+import Data.Money as Money       -- qualified import -> JS namespace
+</script>
+
+<p>{pricesTotal(price, qty)}</p>
+<p>{Money.double(4)}</p>
+```
+
+Named imports are re-exported (and uncurried, so `pricesTotal(a, b)` calls
+flat). The namespace is proxied so `Money.fn(...)` is uncurried and plain
+values (`Money.zero`) pass through untouched. Both require `purescriptLibDir`
+for the modules to resolve.
+
+## Error positions
+
+Type errors point back at the author's source, not at the synthesized compile
+workspace: a failing binding shows as `Component.svelte:line:col`, and an error
+inside a shared library shows the library's `.purs` file. Line numbers map
+1:1 because the component fragment is compiled verbatim.
 
 ## Installation
 
@@ -269,12 +310,28 @@ plain JS via the `purescriptLib` Vite plugin:
 
 ## Limitations
 
-- Every reactive variable should carry a `ReactiveVar T` type signature so the
-  generated helper stays monomorphic.
+- The reactive DSL is deliberately restricted: `reactive (pure e)`,
+  `reactive $ pure e`, and `reactive do` blocks made of `v <- read x` lines
+  plus a final `pure e`. Anything else that starts with `reactive` (e.g.
+  `case`, `let`, an inlined expression with extra effects) is **exported as a
+  plain value** and the preprocessor prints a warning — it will not silently
+  look reactive and fail later. The original `reactive ...` source is still
+  type-checked by `purs`.
+- A derived `reactive` without a `ReactiveVar T` signature whose tail uses an
+  infix operator can generalize to a typeclass-constrained helper that
+  JavaScript cannot call. The preprocessor warns; add the signature to pin the
+  type.
+- `Partial` is on the user: `Data.Array.unsafeIndex` (and similar partial
+  functions) will throw at runtime if the index is out of range — there is no
+  compile-time guarantee. Use total alternatives (`Maybe`, `Data.Array.null`)
+  in library code so markup can't crash a component.
+- Imported names and namespaces are available in markup only for the
+  single-line import forms the preprocessor understands; multi-line lists and
+  `hiding` clauses still compile but won't surface in markup.
 - Reactive variables map to Svelte `let`/`$:` boundaries; arbitrary Svelte
   reactivity beyond that (e.g. deep stores) is not modeled.
-- Requires a file on disk: components using `<script lang="purescript">` must
-  be processed with a `filename`.
+- A component's PureScript module is compiled on disk, so components using
+  `<script lang="purescript">` must be processed with a `filename`.
 
 ## License
 

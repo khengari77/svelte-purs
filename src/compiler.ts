@@ -210,26 +210,28 @@ function ensureWorkspace(cacheRoot: string, opts: WorkspaceOptions = {}): Worksp
   return { dir, bundleCacheDir };
 }
 
-function formatSpagoError(stdout: string, stderr: string): string {
+function formatSpagoError(stdout: string, stderr: string, remap?: SpagoErrorRemap): string {
   try {
     const parsed = JSON.parse(stdout.trim()) as { errors?: Array<Record<string, unknown>> };
     const errors = Array.isArray(parsed.errors) ? parsed.errors : [];
     if (errors.length > 0) {
-      return errors
+      const text = errors
         .map((e) => {
           const position = e.position as { startLine?: number; startColumn?: number } | undefined;
           const loc = position ? `${e.filename}:${position.startLine}:${position.startColumn}` : String(e.filename ?? "");
           return `${loc} ${e.errorCode ?? ""}\n${e.message ?? ""}`.trim();
         })
         .join("\n\n");
+      return remap ? remapWorkspaceErrors(text, remap) : text;
     }
   } catch {
     // stdout wasn't JSON (e.g. a workspace-config-level failure) -- fall through to stderr.
   }
-  return stderr.trim() || stdout.trim() || "PureScript compilation failed for an unknown reason.";
+  const fallback = stderr.trim() || stdout.trim() || "PureScript compilation failed for an unknown reason.";
+  return remap ? remapWorkspaceErrors(fallback, remap) : fallback;
 }
 
-function runSpagoBuild(workspaceDir: string): Promise<void> {
+function runSpagoBuild(workspaceDir: string, remap?: SpagoErrorRemap): Promise<void> {
   const pursBin = resolveBinary("purescript", "purs");
   const spagoBin = resolveBinary("spago", "spago");
 
@@ -260,7 +262,7 @@ function runSpagoBuild(workspaceDir: string): Promise<void> {
       if (code === 0) {
         resolve();
       } else {
-        reject(new PurescriptCompileError(annotateFailure(formatSpagoError(stdout, stderr), workspaceDir)));
+        reject(new PurescriptCompileError(annotateFailure(formatSpagoError(stdout, stderr, remap), workspaceDir)));
       }
     });
   });
@@ -284,6 +286,78 @@ export interface CompileRequest {
   moduleSource: string;
   /** Names to re-export from the bundle: plain bindings plus `svelteReactive_*` helpers. */
   exportNames: string[];
+  /** Original component file that produced this module, for error remapping. */
+  sourceFile?: string;
+  /** 1-based line in `sourceFile` where the `<script lang="purescript">` body begins. */
+  sourceContentStartLine?: number;
+}
+
+/** Fixed number of module lines before the component fragment in the synthesized source. */
+const SYNTH_HEADER_LINES = 5;
+
+interface SpagoErrorRemap {
+  workspaceDir: string;
+  component?: { moduleName: string; sourceFile: string; sourceContentStartLine: number };
+  libDir?: string;
+}
+
+/**
+ * Rewrites spago error positions that point into the compile workspace back to
+ * the author's files: `src/SveltePurs.Component.XH<hash>.purs:7:7` becomes
+ * `Probe.svelte:<line>:7`, and `src/Data/Money.purs` becomes the user's lib
+ * file. Line mapping is best-effort (the synthesized module is the component
+ * fragment verbatim after a fixed header).
+ */
+function remapWorkspaceErrors(text: string, ctx: SpagoErrorRemap): string {
+  const srcDir = path.join(ctx.workspaceDir, "src");
+  const libRoot = ctx.libDir ? resolveLibWalkRoot(ctx.libDir) : undefined;
+  return text
+    .split("\n")
+    .map((line) => {
+      const m = line.match(/^([^:]+):(\d+):(\d+)\s/);
+      if (!m) return line;
+      const file = m[1];
+      const lineNo = Number(m[2]);
+      const colNo = Number(m[3]);
+      const loc = `${file}:${lineNo}:${colNo}`;
+      const abs = path.isAbsolute(file) ? file : path.join(ctx.workspaceDir, file);
+
+      if (ctx.component) {
+        const synthRel = `src/${ctx.component.moduleName}.purs`;
+        if (file === synthRel || abs === path.join(ctx.workspaceDir, synthRel)) {
+          // Synthesized line 6 is fragment line 1.
+          const fragLine = lineNo - SYNTH_HEADER_LINES - 1;
+          if (fragLine >= 0) {
+            const svelteLine = ctx.component.sourceContentStartLine + fragLine;
+            return line.replace(loc, `${ctx.component.sourceFile}:${svelteLine}:${colNo}`);
+          }
+          return line.replace(loc, `${ctx.component.sourceFile}:${colNo}:?`);
+        }
+      }
+
+      // A workspace `src/...` module that also lives in the user's lib dir is
+      // that lib file (syncLibSources copies it verbatim), so point the error
+      // at the author's copy instead.
+      if (libRoot) {
+        let rel: string | null = null;
+        if (file.startsWith("src/")) rel = file.slice("src/".length);
+        else if (abs.startsWith(srcDir + path.sep)) rel = abs.slice(srcDir.length + 1);
+        if (rel && rel.endsWith(".purs")) {
+          const candidate = path.join(libRoot, rel);
+          if (fs.existsSync(candidate)) {
+            return line.replace(loc, `${toDisplayPath(candidate)}:${lineNo}:${colNo}`);
+          }
+        }
+      }
+      return line;
+    })
+    .join("\n");
+}
+
+function toDisplayPath(p: string): string {
+  const cwd = process.cwd();
+  const rel = path.relative(cwd, p);
+  return rel.startsWith("..") || path.isAbsolute(rel) ? p : rel;
 }
 
 /**
@@ -319,6 +393,19 @@ export async function compilePurescriptModule(
     return { bundlePath };
   }
 
+  const remap: SpagoErrorRemap = {
+    workspaceDir,
+    component:
+      req.sourceFile && req.sourceContentStartLine != null
+        ? {
+            moduleName: req.moduleName,
+            sourceFile: req.sourceFile,
+            sourceContentStartLine: req.sourceContentStartLine,
+          }
+        : undefined,
+    libDir,
+  };
+
   return serialized(async () => {
     // Another queued call may have produced this exact bundle already.
     if (fs.existsSync(bundlePath)) {
@@ -326,7 +413,7 @@ export async function compilePurescriptModule(
     }
     prepareSources(path.join(workspaceDir, "src"), libDir, req);
 
-    await runSpagoBuild(workspaceDir);
+    await runSpagoBuild(workspaceDir, remap);
 
     const moduleOutputDir = path.join(workspaceDir, "output", req.moduleName, "index.js");
     const entryPath = path.join(bundleCacheDir, `${contentHash}.entry.mjs`);
@@ -388,6 +475,46 @@ function availableLibModules(libDir: string): string[] {
     .sort();
 }
 
+/** Counts `->` at top paren depth (paren-wrapped arrows are not function params). */
+function countTopLevelArrows(typeText: string): number {
+  let depth = 0;
+  let count = 0;
+  for (let i = 0; i < typeText.length; i++) {
+    const c = typeText[i];
+    if (c === "(") depth++;
+    else if (c === ")") depth--;
+    else if (depth === 0 && c === "-" && typeText[i + 1] === ">") {
+      count++;
+      i++;
+    }
+  }
+  return count;
+}
+
+/**
+ * Best-effort arity of an imported name, from its explicit signature's
+ * top-level arrows in the user's lib source. Returns null when the module is
+ * not in the lib dir or the name has no explicit signature; codegen then
+ * falls back to the uncurrying adapter (i.e. assumes a function).
+ */
+export function libModuleArity(libDir: string, moduleName: string, name: string): number | null {
+  const file = findLibModuleFile(libDir, moduleName);
+  if (!file) return null;
+  const lines = fs.readFileSync(file, "utf8").split("\n");
+  const re = new RegExp(`^\\s*${name}\\s*::(.*)$`);
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(re);
+    if (!m) continue;
+    const acc = [m[1]];
+    for (let j = i + 1; j < lines.length; j++) {
+      if (/^\s/.test(lines[j])) acc.push(lines[j]);
+      else break;
+    }
+    return countTopLevelArrows(acc.join(" "));
+  }
+  return null;
+}
+
 /**
  * Compiles a module from the user shared library (`purescriptLibDir`) and
  * returns a self-contained ESM bundle exposing that module's top-level names
@@ -440,7 +567,7 @@ export async function compileLibModule(
     }
     prepareSources(path.join(workspaceDir, "src"), libDir);
 
-    await runSpagoBuild(workspaceDir);
+    await runSpagoBuild(workspaceDir, { workspaceDir, libDir });
 
     const moduleOutputDir = path.join(workspaceDir, "output", moduleName, "index.js");
     if (!fs.existsSync(moduleOutputDir)) {

@@ -5,6 +5,7 @@ import { JSDOM } from "jsdom";
 import fs from "node:fs";
 import path from "node:path";
 import { purescript, type PreprocessOptions } from "../src/index.js";
+import { findScriptBlocks } from "../src/blocks.js";
 
 const CACHE_DIR = path.join(process.cwd(), "node_modules", ".cache", "svelte-purs-integration-test");
 const COMP_DIR = path.join(CACHE_DIR, "src");
@@ -170,6 +171,42 @@ await expect(purescript({ cacheDir: CACHE_DIR }).script(broken as never)).reject
   },
     120000,
   );
+
+  it(
+    "types each read parameter from its source in a mixed-signature chain",
+    async () => {
+      const MIXED = `
+<script lang="purescript">
+name :: ReactiveVar String
+name = reactive (pure "alice")
+
+count :: ReactiveVar Int
+count = reactive (pure 3)
+
+msg :: ReactiveVar String
+msg = reactive do
+  n <- read name
+  c <- read count
+  pure (show c <> ":" <> n)
+</script>
+
+<p id="msg">{msg}</p>
+<button id="inc" on:click={() => count = count + 10}>+</button>
+`;
+      const filename = path.join(COMP_DIR, "MixedChain.svelte");
+      const { target, component, read } = await mount(MIXED, { filename });
+
+      expect(read("msg")).toBe("3:alice");
+
+      target.querySelector<HTMLButtonElement>("#inc")!.click();
+      await sleep();
+      expect(read("msg")).toBe("13:alice");
+
+      component.$destroy();
+      target.remove();
+    },
+    120000,
+  );
 });
 
 describe("purescriptLibDir: shared PureScript across components", () => {
@@ -251,10 +288,101 @@ total = reactive do
 
     fs.writeFileSync(LIB_CART, LIB_CART_SOURCE);
   });
+
+  it("lets markup call imported lib functions and qualified namespaces", async () => {
+    const LIB_MONEY = path.join(LIB_DIR, "Data", "Money.purs");
+    fs.mkdirSync(path.dirname(LIB_MONEY), { recursive: true });
+    fs.writeFileSync(
+      LIB_MONEY,
+      [
+        "module Data.Money where",
+        "",
+        "import Prelude",
+        "",
+        "double :: Int -> Int",
+        "double x = x * 2",
+        "",
+        "zero :: Int",
+        "zero = 0",
+        "",
+      ].join("\n"),
+    );
+
+    const VIEW = `
+<script lang="purescript">
+import Data.Cart (pricesTotal)
+import Data.Money as Money
+
+qty :: ReactiveVar Int
+qty = reactive (pure 3)
+
+price :: ReactiveVar Int
+price = reactive (pure 100)
+</script>
+<p id="line">{pricesTotal(price, qty)}</p>
+<p id="double">{Money.double(4)}</p>
+`;
+    const filename = path.join(COMP_DIR, "CartMarkup.svelte");
+    const { target, component, read } = await mount(VIEW, { purescriptLibDir: LIB_DIR, filename });
+
+    expect(read("line")).toBe("300");
+    expect(read("double")).toBe("8");
+
+    component.$destroy();
+    target.remove();
+  });
 });
 
 describe("companion <script>: props and store bridges next to PureScript", () => {
   const COMP_PATH_PROPS = path.join(COMP_DIR, "PropView.svelte");
+
+  const WITH_SCRIPT_TEXT_IN_COMMENT = `
+<script lang="purescript">
+-- The docs mention <script lang="purescript"> literally; this used to be
+-- misdetected as an extra script block and merged into the output.
+greet :: String -> String
+greet name = "hi " <> name
+</script>
+<script>
+  export let name = "world";
+  const note = "<script> literal";
+  $: greeting = greet(name);
+</script>
+<p id="greeting">{greeting}</p>
+`;
+
+  it("does not let a literal <script> in comments/strings become a bogus block (HIGH bug)", async () => {
+    installDom();
+    const preprocessed = await preprocess(
+      WITH_SCRIPT_TEXT_IN_COMMENT,
+      purescript({ cacheDir: CACHE_DIR }),
+      { filename: COMP_PATH_PROPS },
+    );
+    // The only script *element* is the merged instance script; the literals
+    // "<script>" inside the PS comment and the companion JS string must not
+    // surface as blocks (raw-text parsing is the whole point of the fix).
+    expect(findScriptBlocks(preprocessed.code)).toHaveLength(1);
+    expect(findScriptBlocks(preprocessed.code)[0].content).toContain("export let name");
+    expect(findScriptBlocks(preprocessed.code)[0].content).toContain("greet");
+
+    const target = document.createElement("div");
+    document.body.appendChild(target);
+    fs.writeFileSync(COMP_PATH_PROPS, WITH_SCRIPT_TEXT_IN_COMMENT);
+    const { js } = compile(preprocessed.code, { filename: COMP_PATH_PROPS, generate: "dom" });
+    const result = await build({
+      stdin: { contents: js.code, resolveDir: COMP_DIR, sourcefile: COMP_PATH_PROPS, loader: "js" },
+      bundle: true,
+      format: "esm",
+      platform: "browser",
+      write: false,
+    });
+    const mod = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
+    const Ctor = mod.default;
+    const component = new Ctor({ target, props: { name: "Ada" } });
+    expect(target.querySelector("#greeting")!.textContent).toBe("hi Ada");
+    component.$destroy();
+    target.remove();
+  });
 
   const WITH_PROPS = `
 <script lang="purescript">

@@ -1,11 +1,13 @@
 import { analyzeScript } from "./rewrite.js";
-import { compilePurescriptModule } from "./compiler.js";
+import { findScriptBlocks } from "./blocks.js";
+import { compileLibModule, compilePurescriptModule, libModuleArity } from "./compiler.js";
 import { generateScript } from "./codegen.js";
 import { moduleNameForFile } from "./moduleName.js";
+import path from "node:path";
 import type { AnalyzedScript, PreprocessOptions } from "./types.js";
 
 export { analyzeScript, analyzeScriptHeuristic } from "./rewrite.js";
-export { compilePurescriptModule, compileLibModule, PurescriptCompileError } from "./compiler.js";
+export { compilePurescriptModule, compileLibModule, libModuleArity, PurescriptCompileError } from "./compiler.js";
 export { generateScript } from "./codegen.js";
 export { moduleNameForFile } from "./moduleName.js";
 export { purescriptLib } from "./vite.js";
@@ -27,61 +29,84 @@ interface PreprocessResult {
   code: string;
 }
 
-async function transformSource(source: string, filename: string, options: PreprocessOptions): Promise<string> {
+const CLOSE_TAG = "</script>";
+
+/** 1-based line number of the position at `offset` in `text` (first line is 1). */
+function lineNumberAt(text: string, offset: number): number {
+  let line = 1;
+  for (let i = 0; i < offset && i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) line++;
+  }
+  return line;
+}
+
+/** Index of the first non-whitespace char in `text`, or -1 when it is all whitespace. */
+function firstNonWhitespaceIndex(text: string): number {
+  return /[^\s]/.exec(text)?.index ?? -1;
+}
+
+/** Source line where `content` (a fragment of `full`, starting at `contentOffset`) begins after trimming. */
+function startLineForContent(full: string, content: string, contentOffset: number): number {
+  const first = firstNonWhitespaceIndex(content);
+  return lineNumberAt(full, contentOffset + (first >= 0 ? first : 0));
+}
+
+async function transformSource(
+  source: string,
+  filename: string,
+  sourceContentStartLine: number,
+  options: PreprocessOptions,
+): Promise<string> {
   const moduleName = moduleNameForFile(filename);
   const analyzed: AnalyzedScript = await analyzeScript(source, moduleName);
+  for (const warning of analyzed.warnings ?? []) {
+    console.warn(warning);
+  }
+
+  const exportNames = [
+    ...analyzed.plainNames,
+    ...analyzed.reactiveDecls.map((d) => d.helperName),
+    ...(analyzed.imports?.named.map((imp) => `svelteImport_${imp.name}`) ?? []),
+  ];
   const { bundlePath } = await compilePurescriptModule(
     {
       moduleName,
       moduleSource: analyzed.moduleSource,
-      exportNames: [...analyzed.plainNames, ...analyzed.reactiveDecls.map((d) => d.helperName)],
+      exportNames,
+      sourceFile: filename,
+      sourceContentStartLine,
     },
     options,
   );
-  return generateScript(analyzed, bundlePath, filename);
-}
 
-interface ScriptBlock {
-  /** Raw attribute string including the leading space, e.g. ` lang="purescript"`. */
-  attrs: string;
-  content: string;
-  start: number;
-  end: number;
-  moduleContext: boolean;
-  isPurescript: boolean;
-}
-
-const SCRIPT_OPEN_RE = /<script\b([^>]*)>/g;
-const SCRIPT_CLOSE = "</script>";
-
-function langIs(attrs: string, lang: string): boolean {
-  return new RegExp(`\\blang\\s*=\\s*["']${lang}["']`).test(attrs);
-}
-
-function hasModuleContext(attrs: string): boolean {
-  return /\bcontext\s*=\s*["']module["']/.test(attrs);
-}
-
-/** Locates every `<script>...</script>` block in component source. */
-function findScriptBlocks(content: string): ScriptBlock[] {
-  const blocks: ScriptBlock[] = [];
-  SCRIPT_OPEN_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = SCRIPT_OPEN_RE.exec(content))) {
-    const attrs = match[1];
-    const contentStart = match.index + match[0].length;
-    const closeIdx = content.indexOf(SCRIPT_CLOSE, contentStart);
-    if (closeIdx === -1) break;
-    blocks.push({
-      attrs,
-      content: content.slice(contentStart, closeIdx),
-      start: match.index,
-      end: closeIdx + SCRIPT_CLOSE.length,
-      moduleContext: hasModuleContext(attrs),
-      isPurescript: langIs(attrs, "purescript"),
-    });
+  const libDir = options.purescriptLibDir ? path.resolve(options.purescriptLibDir) : undefined;
+  const importArities: Record<string, number> = {};
+  const namespaceBundles: Record<string, string> = {};
+  for (const imp of analyzed.imports?.named ?? []) {
+    if (!libDir) continue;
+    const arity = libModuleArity(libDir, imp.module, imp.name);
+    if (arity !== null) importArities[imp.name] = arity;
   }
-  return blocks;
+  for (const ns of analyzed.imports?.namespaces ?? []) {
+    if (!libDir) {
+      console.warn(
+        `svelte-purs: markup uses import "${ns.module} as ${ns.alias}" (a namespace, e.g. {${ns.alias}.fn(...)}), but no purescriptLibDir is configured. Pass purescriptLibDir so the namespace can be compiled for markup access.`,
+      );
+      continue;
+    }
+    try {
+      const { bundlePath: libBundlePath } = await compileLibModule(ns.module, options);
+      namespaceBundles[ns.alias] = libBundlePath;
+    } catch (error) {
+      console.warn(
+        `svelte-purs: could not compile namespace import "${ns.module} as ${ns.alias}" for markup: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+
+  return generateScript(analyzed, bundlePath, filename, { importArities, namespaceBundles });
 }
 
 const MISSING_FILENAME_ERROR =
@@ -109,7 +134,16 @@ export function purescript(options: PreprocessOptions = {}) {
         return { code: input.content };
       }
 
-      const generated = await transformSource(purescriptBlock.content, input.filename, options);
+      // The fragment is copied verbatim into the synthesized module after a
+      // fixed header, so spago's line numbers map back through the line where
+      // the fragment's first non-blank line sits in this file.
+      const contentStartOffset = purescriptBlock.end - purescriptBlock.content.length - CLOSE_TAG.length;
+      const generated = await transformSource(
+        purescriptBlock.content,
+        input.filename,
+        startLineForContent(input.content, purescriptBlock.content, contentStartOffset),
+        options,
+      );
 
       const companions = blocks.filter((b) => !b.isPurescript && !b.moduleContext);
       if (companions.length > 1) {
@@ -150,7 +184,10 @@ export function purescript(options: PreprocessOptions = {}) {
       if (!input.filename) {
         throw new Error(MISSING_FILENAME_ERROR);
       }
-      return { code: await transformSource(input.content, input.filename, options) };
+      // The script hook receives the body alone, so position 0 is line 1.
+      return {
+        code: await transformSource(input.content, input.filename, startLineForContent(input.content, input.content, 0), options),
+      };
     },
   };
 }

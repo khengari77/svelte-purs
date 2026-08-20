@@ -13,6 +13,51 @@ function analyzed(overrides: Partial<AnalyzedScript> = {}): AnalyzedScript {
   };
 }
 
+describe("generateScript imports for markup", () => {
+  it("binds unqualified imports, uncurrying those assumed to be functions", () => {
+    const code = generateScript(
+      analyzed({
+        imports: {
+          named: [{ name: "pricesTotal", module: "Data.Cart" }, { name: "freeShip", module: "Data.Cart" }],
+          namespaces: [],
+        },
+      }),
+      "/cache/abc.js",
+      "/src/Comp.svelte",
+    );
+    expect(code).toContain(`const pricesTotal = __uncurry(__purs.svelteImport_pricesTotal);`);
+    expect(code).toContain(`function __uncurry(f) {`);
+  });
+
+  it("keeps arity-0 imports as plain values", () => {
+    const code = generateScript(
+      analyzed({
+        imports: { named: [{ name: "GOLD_PRICE", module: "Data.Constants" }], namespaces: [] },
+      }),
+      "/cache/abc.js",
+      "/src/Comp.svelte",
+      { importArities: { GOLD_PRICE: 0 } },
+    );
+    expect(code).toContain(`const GOLD_PRICE = __purs.svelteImport_GOLD_PRICE;`);
+    expect(code).not.toContain("__uncurry");
+  });
+
+  it("emits namespaces as JS namespace objects backed by the lib bundle", () => {
+    const code = generateScript(
+      analyzed({
+        imports: { named: [], namespaces: [{ module: "Data.Money", alias: "Money" }] },
+      }),
+      "/cache/abc.js",
+      "/src/Comp.svelte",
+      { namespaceBundles: { Money: "/cache/lib-esm/Data.Money-123.js" } },
+    );
+    expect(code).toContain(`import * as Money_ns from "../cache/lib-esm/Data.Money-123.js";`);
+    expect(code).toContain(
+      `const Money = new Proxy(Money_ns, { get: (t, p) => (typeof t[p] === "function" ? __uncurry(t[p]) : t[p]) });`,
+    );
+  });
+});
+
 describe("generateScript", () => {
   it("wires plain values, functions, initializers and derived vars", () => {
     const code = generateScript(

@@ -79,6 +79,90 @@ describe("analyzeScript", () => {
     expect(analyzed.moduleSource).toContain("data Shape = Circle | Square");
     expect(analyzed.plainNames).toEqual(["size"]);
   });
+
+  it("types a mixed-signature chain's helper parameters per read", async () => {
+    const fragment = [
+      "count :: ReactiveVar Int",
+      "count = reactive (pure 0)",
+      "name :: ReactiveVar String",
+      "name = reactive (pure \"alice\")",
+      "msg :: ReactiveVar String",
+      "msg = reactive do",
+      "  n <- read name",
+      "  c <- read count",
+      "  pure (show c <> \":\" <> n)",
+    ].join("\n");
+    const analyzed = await analyzeScript(fragment, "SveltePurs.Component.Mixed");
+    const msg = analyzed.reactiveDecls.find((d) => d.name === "msg");
+    expect(msg?.reads).toEqual([
+      { boundVar: "n", sourceVar: "name", innerType: "String" },
+      { boundVar: "c", sourceVar: "count", innerType: "Int" },
+    ]);
+    expect(analyzed.moduleSource).toContain("svelteReactive_msg :: String -> Int -> String");
+  });
+
+  it("records and re-exports imported names for markup, qualified aliases as namespaces", async () => {
+    const fragment = [
+      "import Data.Cart (pricesTotal, shipping)",
+      "import Data.Money as Money",
+      "subtotal :: ReactiveVar Int",
+      "subtotal = reactive (pure (pricesTotal 100 3))",
+    ].join("\n");
+    const analyzed = await analyzeScript(fragment, "SveltePurs.Component.Imports");
+    expect(analyzed.imports).toEqual({
+      named: [
+        { name: "pricesTotal", module: "Data.Cart" },
+        { name: "shipping", module: "Data.Cart" },
+      ],
+      namespaces: [{ module: "Data.Money", alias: "Money" }],
+    });
+    // Both paths emit re-export bindings so the bundle can hand them to markup.
+    expect(analyzed.moduleSource).toContain("svelteImport_pricesTotal = pricesTotal");
+    expect(analyzed.moduleSource).toContain("svelteImport_shipping = shipping");
+  });
+});
+
+describe("diagnostics for unsupported reactive forms", () => {
+  it("flags a reactive-headed binding the DSL cannot translate (overstep)", async () => {
+    const fragment = [
+      "dateOf = reactive do",
+      "  y <- read year",
+      "  let day = 15",
+      "  pure (show day <> show y)",
+    ].join("\n");
+    const analyzed = await analyzeScript(fragment, "SveltePurs.Component.Overstep");
+    expect(analyzed.warnings ?? []).toHaveLength(1);
+    expect(analyzed.warnings![0]).toContain("dateOf");
+    // It was demoted to a plain export rather than a reactive `$:`.
+    expect(analyzed.plainNames).toContain("dateOf");
+  });
+
+  it("flags an unsigned derived binding whose tail uses an infix operator", () => {
+    const fragment = [
+      "a :: ReactiveVar Int",
+      "a = reactive (pure 1)",
+      "b = reactive do",
+      "  x <- read a",
+      "  pure (x + 1)",
+    ].join("\n");
+    const analyzed = analyzeScriptHeuristic(fragment, "SveltePurs.Component.Infix");
+    expect(analyzed.warnings ?? []).toHaveLength(1);
+    expect(analyzed.warnings![0]).toContain("b");
+    expect(analyzed.reactiveDecls.map((d) => d.name)).toEqual(["a", "b"]);
+  });
+
+  it("stays silent for a signed operator tail", async () => {
+    const fragment = [
+      "a :: ReactiveVar Int",
+      "a = reactive (pure 1)",
+      "b :: ReactiveVar Int",
+      "b = reactive do",
+      "  x <- read a",
+      "  pure (x + 1)",
+    ].join("\n");
+    const analyzed = await analyzeScript(fragment, "SveltePurs.Component.SignedInfix");
+    expect(analyzed.warnings ?? []).toEqual([]);
+  });
 });
 
 describe("analyzeScriptHeuristic (fallback)", () => {

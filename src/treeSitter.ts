@@ -1,5 +1,13 @@
 import Parser from "tree-sitter";
-import { buildHelperSource, declaredTypeFromSignature } from "./parser.js";
+import {
+  buildHelperSource,
+  declaredTypeFromSignature,
+  extractImports,
+  inferReadInnerTypes,
+  operatorSignatureWarning,
+  overstepWarning,
+  tailHasInfixOperator,
+} from "./parser.js";
 import type { AnalyzedScript, ReactiveDecl, ReactiveRead } from "./types.js";
 
 // The grammar's node binding loads its language object as the module export.
@@ -164,6 +172,10 @@ interface TsBinding {
   text: string;
   patternCount: number;
   reactive: ExtractedReactive | null;
+  /** True when the RHS is `reactive ...` but not a translatable form (case,
+   * let, non-`pure` tail, missing arg): the binding was demoted to a plain
+   * export, which users should know about. */
+  reactiveOverstep: boolean;
   declaredType?: string;
 }
 
@@ -186,10 +198,11 @@ function describeFunction(
     if (arg) {
       const reactive = extractReactive(arg, source);
       if (reactive)
-        return { name, text: node.text, patternCount, reactive, declaredType };
+        return { name, text: node.text, patternCount, reactive, reactiveOverstep: false, declaredType };
     }
+    return { name, text: node.text, patternCount, reactive: null, reactiveOverstep: true, declaredType };
   }
-  return { name, text: node.text, patternCount, reactive: null, declaredType };
+  return { name, text: node.text, patternCount, reactive: null, reactiveOverstep: false, declaredType };
 }
 
 const helperName = (name: string): string => `svelteReactive_${name}`;
@@ -214,11 +227,10 @@ export async function analyzeScriptWithTreeSitter(
   const functions: string[] = [];
   const seenPlain = new Set<string>();
   const declaredTypes = new Map<string, string>();
-  const bodyParts: string[] = [];
+  const warnings: string[] = [];
 
   for (const node of root.namedChildren) {
     if (!node.isNamed || node.hasError) continue;
-    bodyParts.push(node.text);
     if (node.type === "signature") {
       const variable = node.namedChildren.find((c) => c.type === "variable");
       if (variable) {
@@ -242,15 +254,31 @@ export async function analyzeScriptWithTreeSitter(
         tailExpr: binding.reactive.tailExpr,
         declaredType: binding.declaredType,
       });
-    } else if (!seenPlain.has(binding.name)) {
-      seenPlain.add(binding.name);
-      plainNames.push(binding.name);
-      if (binding.patternCount > 0) functions.push(binding.name);
+    } else {
+      if (binding.reactiveOverstep) warnings.push(overstepWarning(binding.name));
+      if (!seenPlain.has(binding.name)) {
+        seenPlain.add(binding.name);
+        plainNames.push(binding.name);
+        if (binding.patternCount > 0) functions.push(binding.name);
+      }
     }
   }
 
-  const body = bodyParts.join("\n");
+  inferReadInnerTypes(reactiveDecls, declaredTypes);
+  for (const decl of reactiveDecls) {
+    if (decl.reads.length > 0 && !decl.declaredType && tailHasInfixOperator(decl.tailExpr)) {
+      warnings.push(operatorSignatureWarning(decl.name));
+    }
+  }
+
+  // The fragment goes into the synthesized module verbatim (leading/trailing
+  // blank lines trimmed) so spago's line numbers map 1:1 back to `<script
+  // lang="purescript">` source lines. Rebuilding the body from AST node texts
+  // would drop comments and re-space declarations, breaking that mapping.
+  const body = fragment.trim();
   const helpers = reactiveDecls.map(buildHelperSource).join("\n\n");
+  const imports = extractImports(fragment);
+  const reExports = imports.named.map((imp) => `svelteImport_${imp.name} = ${imp.name}`).join("\n");
   const moduleSource = [
     `module ${moduleName} where`,
     "",
@@ -258,8 +286,9 @@ export async function analyzeScriptWithTreeSitter(
     "",
     body.trim(),
     ...(helpers ? ["", helpers] : []),
+    ...(reExports ? ["", reExports] : []),
     "",
   ].join("\n");
 
-  return { moduleSource, moduleName, reactiveDecls, plainNames, functions };
+  return { moduleSource, moduleName, reactiveDecls, plainNames, functions, warnings, imports };
 }
