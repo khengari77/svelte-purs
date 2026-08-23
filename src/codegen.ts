@@ -69,7 +69,7 @@ export function generateScript(
   const namedUncurried = named.filter((imp) => (importArities[importBindingName(imp)] ?? -1) !== 0);
   const needUncurry =
     analyzed.plainNames.length > 0 ||
-    derived.some((d) => d.reads.length > 1) ||
+    derived.length > 0 ||
     namedUncurried.length > 0 ||
     qualifiedGroups.size > 0 ||
     namespaces.length > 0;

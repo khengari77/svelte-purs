@@ -111,9 +111,19 @@ export function inferReadInnerTypes(decls: ReactiveDecl[], declaredTypes: Map<st
   }
 }
 
-/** True when the tail is an infix application (space-delimited operator). */
+/** True when the tail is an infix application (space-delimited operator).
+ * `->` is excluded: it appears in `case` arms and lambdas, which are plain
+ * expressions, not typeclass-dict-producing operators. */
 export function tailHasInfixOperator(tailExpr: string): boolean {
-  return /\s[!#$%&*+./<=>?@^|~:-]+\s/.test(tailExpr);
+  return /\s[!#$%&*+./<=>?@^|~:-]+\s/.test(tailExpr.replace(/->/g, " "));
+}
+
+export function monadicReactiveWarning(name: string): string {
+  return (
+    `svelte-purs: derived var "${name}" uses monadic-style control flow -- \`pure\` inside its final expression` +
+    " (for example `case` branches returning `pure x`). The generated helper is a plain function," +
+    " so write branch values directly (`0 -> 0`, `_ -> cap s`) or move this derivation into a lib function."
+  );
 }
 
 export interface ImportedName {
@@ -249,26 +259,87 @@ function parsePureTail(afterPure: string): string | null {
 }
 
 const READ_BIND_RE = /^\s*([a-zA-Z_][a-zA-Z0-9_']*)\s*<-\s*read\s+([a-zA-Z_][a-zA-Z0-9_'.]*)\s*$/;
-const PURE_LINE_RE = /^\s*pure\b(.*)$/s;
+const LET_STMT_RE = /^\s*let\s+(.+)$/;
 
-function parseDoBlockBody(bodyLines: string[]): { reads: ReactiveRead[]; tailExpr: string } | null {
-  const statementLines = bodyLines.filter((l) => l.trim().length > 0);
-  if (statementLines.length === 0) return null;
+/**
+ * Groups indented do-block body lines into statement texts: a line at the
+ * first statement's indentation starts a new statement; deeper-indented lines
+ * continue the previous one (multi-line `case` blocks, wrapped operators).
+ */
+export function groupDoStatements(bodyLines: string[]): string[] {
+  const statements: string[] = [];
+  let baseIndent: number | null = null;
+  for (const line of bodyLines) {
+    if (!line.trim()) continue;
+    const indent = line.length - line.trimStart().length;
+    if (baseIndent === null || indent <= baseIndent) {
+      baseIndent = baseIndent ?? indent;
+      statements.push(line);
+    } else if (statements.length > 0) {
+      statements[statements.length - 1] += "\n" + line;
+    } else {
+      return [];
+    }
+  }
+  return statements;
+}
+
+/** Wraps `<tail>` so each `let` binding scopes over everything after it. */
+export function spliceLetChain(lets: string[], tail: string): string {
+  let expr = tail;
+  for (let i = lets.length - 1; i >= 0; i--) expr = `let ${lets[i]} in ${expr}`;
+  return expr;
+}
+
+/** Strips a leading `pure` / `pure $` from the first line; null when absent. */
+function stripPureHead(lines: string[]): string | null {
+  const m = lines[0].match(/^(\s*)pure\b(.*)$/);
+  if (!m) return null;
+  let rest = m[2].replace(/^\s*\$\s*/, "");
+  const out = [rest, ...lines.slice(1)].join("\n").trim();
+  return out.length > 0 ? out : null;
+}
+
+/**
+ * Parses a do-block body: `v <- read x` binds, single-line `let p = e` steps,
+ * and any final expression -- a bare value, or `pure <expr>` whose head is
+ * stripped. A final expression containing `pure` inside it (monadic-style
+ * `case` branches) cannot be reproduced faithfully by the generated plain
+ * function, so it is flagged for a targeted diagnostic instead of translated.
+ */
+function parseDoBlockBody(
+  bodyLines: string[],
+): { reads: ReactiveRead[]; tailExpr: string; monadicTail?: boolean } | null {
+  const statements = groupDoStatements(bodyLines);
+  if (statements.length === 0) return null;
 
   const reads: ReactiveRead[] = [];
-  for (let i = 0; i < statementLines.length - 1; i++) {
-    const m = statementLines[i].match(READ_BIND_RE);
-    if (!m) return null;
-    reads.push({ boundVar: m[1], sourceVar: m[2] });
+  const lets: string[] = [];
+  for (let i = 0; i < statements.length - 1; i++) {
+    const stmt = statements[i];
+    const read = stmt.match(READ_BIND_RE);
+    if (read) {
+      reads.push({ boundVar: read[1], sourceVar: read[2] });
+      continue;
+    }
+    const lett = stmt.match(LET_STMT_RE);
+    if (lett) {
+      lets.push(lett[1].trim());
+      continue;
+    }
+    return null; // unsupported intermediate statement -> generic overstep
   }
 
-  const lastLine = statementLines[statementLines.length - 1];
-  const pureMatch = lastLine.match(PURE_LINE_RE);
-  if (!pureMatch) return null;
-  const tailExpr = parsePureTail(pureMatch[1]);
-  if (tailExpr === null) return null;
-
-  return { reads, tailExpr };
+  const last = statements[statements.length - 1];
+  const stripped = stripPureHead(last.split("\n"));
+  if (stripped !== null) {
+    return { reads, tailExpr: spliceLetChain(lets, stripped) };
+  }
+  const raw = last.trim();
+  if (/\bpure\b/.test(raw)) {
+    return { reads, tailExpr: "", monadicTail: true };
+  }
+  return { reads, tailExpr: spliceLetChain(lets, raw) };
 }
 
 /**
@@ -278,16 +349,23 @@ function parseDoBlockBody(bodyLines: string[]): { reads: ReactiveRead[]; tailExp
  *   name = reactive $ pure <expr>
  *   name = reactive do
  *     a <- read x
- *     b <- read y
- *     pure <expr>
- *   name = reactive $ do
- *     ...
+ *     let b = ...
+ *     pure/case/if <expr>          -- any final expression
  *
- * Returns null for anything else (multi-line tail expressions, `read` of a
- * non-identifier, `let`/`case`/branches inside the do-block, etc.) so the
- * caller falls back to treating the binding as an ordinary compiled export.
+ * Returns null when the binding is not `reactive`-headed (an ordinary plain
+ * export). Otherwise distinguishes a translatable decl from two demotion
+ * reasons, so callers can emit the right diagnostic:
+ * - "unsupported": an intermediate do-statement that is neither `read` nor
+ *   single-line `let` (monadic binds, multi-line lets, ...).
+ * - "monadic-tail": the final expression contains `pure` inside it (e.g.
+ *   `case` branches returning `pure x`) -- untranslatable, with a targeted fix.
  */
-export function parseReactiveDecl(chunkText: string, name: string): Omit<ReactiveDecl, "helperName"> | null {
+export type ReactiveParse =
+  | { kind: "ok"; decl: Omit<ReactiveDecl, "helperName"> }
+  | { kind: "unsupported" }
+  | { kind: "monadic-tail" };
+
+export function parseReactiveDeclDetailed(chunkText: string, name: string): ReactiveParse | null {
   const lines = chunkText.split("\n");
   // Top-level chunk splitting can leave trailing blank lines; drop them so a
   // single-line `name = reactive (pure expr)` is treated as single-line.
@@ -303,25 +381,35 @@ export function parseReactiveDecl(chunkText: string, name: string): Omit<Reactiv
   const parenPureMatch = afterReactive.match(/^\(\s*pure\b(.*)\)\s*$/);
   if (parenPureMatch && lines.length === 1) {
     const tailExpr = parsePureTail(parenPureMatch[1]);
-    if (tailExpr === null) return null;
-    return { name, reads: [], tailExpr };
+    if (tailExpr === null) return { kind: "unsupported" };
+    return { kind: "ok", decl: { name, reads: [], tailExpr } };
   }
 
   // Case: `reactive $ pure <expr>` -- single line.
   const dollarPureMatch = afterReactive.match(/^\$\s*pure\b(.*)$/);
   if (dollarPureMatch && lines.length === 1) {
     const tailExpr = parsePureTail(dollarPureMatch[1]);
-    if (tailExpr === null) return null;
-    return { name, reads: [], tailExpr };
+    if (tailExpr === null) return { kind: "unsupported" };
+    return { kind: "ok", decl: { name, reads: [], tailExpr } };
   }
 
   // Case: `reactive do` / `reactive $ do`, with the do-block body on the
   // following (more indented) lines of this chunk.
   if (/^\$?\s*do\s*$/.test(afterReactive)) {
     const parsed = parseDoBlockBody(lines.slice(1));
-    if (!parsed) return null;
-    return { name, reads: parsed.reads, tailExpr: parsed.tailExpr };
+    if (!parsed) return { kind: "unsupported" };
+    if (parsed.monadicTail) return { kind: "monadic-tail" };
+    return { kind: "ok", decl: { name, reads: parsed.reads, tailExpr: parsed.tailExpr } };
   }
 
-  return null;
+  return { kind: "unsupported" };
+}
+
+/**
+ * Back-compat wrapper around {@link parseReactiveDeclDetailed}: returns just
+ * the translatable decl, or null.
+ */
+export function parseReactiveDecl(chunkText: string, name: string): Omit<ReactiveDecl, "helperName"> | null {
+  const parsed = parseReactiveDeclDetailed(chunkText, name);
+  return parsed?.kind === "ok" ? parsed.decl : null;
 }

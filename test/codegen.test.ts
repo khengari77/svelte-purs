@@ -155,6 +155,27 @@ describe("generateScript", () => {
     expect(code).toContain(`$: sum = __uncurry(__purs.svelteReactive_sum)(r1, r2);`);
   });
 
+  it("defines __uncurry even when the only binding is a single-read derived var", () => {
+    // Regression: `$:` always routes through __uncurry, so a component whose
+    // sole export is a one-read derived var still needs the adapter emitted.
+    const code = generateScript(
+      analyzed({
+        reactiveDecls: [
+          {
+            name: "label",
+            helperName: "svelteReactive_label",
+            reads: [{ boundVar: "n", sourceVar: "count" }],
+            tailExpr: "(show n)",
+          },
+        ],
+      }),
+      "/cache/abc.js",
+      "/src/Comp.svelte",
+    );
+    expect(code).toContain(`$: label = __uncurry(__purs.svelteReactive_label)(count);`);
+    expect(code).toContain("function __uncurry(f) {");
+  });
+
   it("skips the import and helpers when there is nothing to expose", () => {
     const code = generateScript(analyzed(), "/cache/abc.js", "/src/Comp.svelte");
     expect(code).not.toContain("import");

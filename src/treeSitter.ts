@@ -5,8 +5,10 @@ import {
   extractImports,
   importReExportLine,
   inferReadInnerTypes,
+  monadicReactiveWarning,
   operatorSignatureWarning,
   overstepWarning,
+  spliceLetChain,
   tailHasInfixOperator,
 } from "./parser.js";
 import type { AnalyzedScript, ReactiveDecl, ReactiveRead } from "./types.js";
@@ -121,15 +123,15 @@ function tailFromPure(n: Parser.SyntaxNode, source: string): string | null {
   return tail.length > 0 ? tail : null;
 }
 
-function extractPureTail(stmt: Parser.SyntaxNode, source: string): string | null {
-  const exp = stmt.namedChildren.find(isExp);
-  if (!exp || spineName(exp) !== "pure") return null;
-  return tailFromPure(exp, source);
-}
-
 interface ExtractedReactive {
   reads: ReactiveRead[];
+  /** Single-line `let p = e` do-steps, in source order; spliced onto the tail. */
+  lets?: string[];
   tailExpr: string;
+  /** The final expression contains `pure` inside it (monadic-style branches):
+   * untranslatable by the generated plain function; callers demote with a
+   * targeted diagnostic. */
+  monadicTail?: boolean;
 }
 
 /** Translates a parsed `reactive <arg>` expression for the restricted DSL. */
@@ -155,14 +157,38 @@ function extractReactive(arg: Parser.SyntaxNode, source: string): ExtractedReact
     const statements = arg.namedChildren.filter((c) => c.type === "statement");
     if (statements.length === 0) return null;
     const reads: ReactiveRead[] = [];
+    const lets: string[] = [];
     for (const stmt of statements.slice(0, -1)) {
       const read = extractReactiveBind(stmt, source);
-      if (!read) return null;
-      reads.push(read);
+      if (read) {
+        reads.push(read);
+        continue;
+      }
+      // `let p = e` step: keep verbatim for the let-chain splice. In do
+      // position the grammar emits a bare `let` node; `exp_let_in` is its
+      // expression-level spelling.
+      const letNode = stmt.namedChildren.find((c) => c.type === "let" || c.type === "exp_let_in");
+      if (letNode) {
+        lets.push(letNode.text.trim().replace(/^let\s+/, ""));
+        continue;
+      }
+      return null; // monadic bind or anything else -> generic overstep
     }
-    const tail = extractPureTail(statements[statements.length - 1], source);
-    if (tail === null) return null;
-    return { reads, tailExpr: tail };
+
+    const lastStmt = statements[statements.length - 1];
+    const lastExp = lastStmt.namedChildren.find(isExp);
+    if (lastExp && spineName(lastExp) === "pure") {
+      const tail = tailFromPure(lastExp, source);
+      if (tail === null) return null;
+      return { reads, lets, tailExpr: spliceLetChain(lets, tail) };
+    }
+    // Arbitrary final expression (case/if/multi-line). `pure` inside it means
+    // monadic-style code the helper cannot reproduce faithfully.
+    const raw = lastStmt.text.trim();
+    if (/\bpure\b/.test(raw)) {
+      return { reads, lets: [], tailExpr: "", monadicTail: true };
+    }
+    return { reads, lets, tailExpr: spliceLetChain(lets, raw) };
   }
 
   return null;
@@ -247,7 +273,7 @@ export async function analyzeScriptWithTreeSitter(
     const binding = describeFunction(node, fragment, declaredTypes.get(nodeName));
     if (!binding) continue;
 
-    if (binding.reactive) {
+    if (binding.reactive && !binding.reactive.monadicTail) {
       reactiveDecls.push({
         name: binding.name,
         helperName: helperName(binding.name),
@@ -256,7 +282,8 @@ export async function analyzeScriptWithTreeSitter(
         declaredType: binding.declaredType,
       });
     } else {
-      if (binding.reactiveOverstep) warnings.push(overstepWarning(binding.name));
+      if (binding.reactive?.monadicTail) warnings.push(monadicReactiveWarning(binding.name));
+      else if (binding.reactiveOverstep) warnings.push(overstepWarning(binding.name));
       if (!seenPlain.has(binding.name)) {
         seenPlain.add(binding.name);
         plainNames.push(binding.name);

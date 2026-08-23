@@ -78,7 +78,9 @@ caught by `purs` as a normal compiler error.
   reassigns: `on:click={() => count = count + 1}`; `bind:value` works too.
 - `x = reactive do ... pure <expr>` — a *derived* variable: recomputes
   whenever one of its `read` sources changes, like a Svelte `$:` statement.
-  You can read as many variables as you like:
+  You can read as many variables as you like, take single-line `let` steps,
+  and give the final `pure` any expression — including a multi-line `case`
+  or `if`:
 
 ```purescript
 total :: ReactiveVar Int
@@ -86,6 +88,14 @@ total = reactive do
   d <- read doubled
   o <- read offset
   pure (d + o)
+
+label :: ReactiveVar String
+label = reactive do
+  n <- read count
+  let doubled = n * 2
+  pure case doubled of
+    0 -> "none"
+    _ -> "some"
 ```
 
 Derived variables transparently chain: `total` depends on `doubled`, which
@@ -316,12 +326,13 @@ plain JS via the `purescriptLib` Vite plugin:
 ## Limitations
 
 - The reactive DSL is deliberately restricted: `reactive (pure e)`,
-  `reactive $ pure e`, and `reactive do` blocks made of `v <- read x` lines
-  plus a final `pure e`. Anything else that starts with `reactive` (e.g.
-  `case`, `let`, an inlined expression with extra effects) is **exported as a
-  plain value** and the preprocessor prints a warning — it will not silently
-  look reactive and fail later. The original `reactive ...` source is still
-  type-checked by `purs`.
+  `reactive $ pure e`, and `reactive do` blocks made of `v <- read x` lines,
+  optional single-line `let p = e` steps, and a final `pure <any expression>`
+  (multi-line `case`/`if` included). Anything else that starts with
+  `reactive` — monadic binds (`v <- someAction`), or a tail containing `pure`
+  inside it (e.g. `case` branches returning `pure x`) — is **exported as a
+  plain value** with a targeted warning naming the binding. The original
+  `reactive ...` source is still type-checked by `purs`.
 - A derived `reactive` without a `ReactiveVar T` signature whose tail uses an
   infix operator can generalize to a typeclass-constrained helper that
   JavaScript cannot call. The preprocessor warns; add the signature to pin the

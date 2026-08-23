@@ -5,9 +5,10 @@ import {
   extractImports,
   importReExportLine,
   inferReadInnerTypes,
+  monadicReactiveWarning,
   operatorSignatureWarning,
   overstepWarning,
-  parseReactiveDecl,
+  parseReactiveDeclDetailed,
   splitTopLevelChunks,
   tailHasInfixOperator,
 } from "./parser.js";
@@ -45,17 +46,27 @@ export function analyzeScriptHeuristic(fragment: string, moduleName: string): An
   const warnings: string[] = [];
   for (const chunk of chunks) {
     if (chunk.kind !== "binding") continue;
-    const parsed = parseReactiveDecl(chunk.text, chunk.name);
-    if (parsed) {
+    const parsed = parseReactiveDeclDetailed(chunk.text, chunk.name);
+    if (parsed === null) {
+      // Not reactive-headed: an ordinary compiled export.
+      if (!seenPlain.has(chunk.name)) {
+        seenPlain.add(chunk.name);
+        plainNames.push(chunk.name);
+        if (chunk.params.length > 0) functions.push(chunk.name);
+      }
+      continue;
+    }
+    if (parsed.kind === "ok") {
       reactiveDecls.push({
-        ...parsed,
-        helperName: `svelteReactive_${parsed.name}`,
-        declaredType: declaredTypes.get(parsed.name),
+        ...parsed.decl,
+        helperName: `svelteReactive_${parsed.decl.name}`,
+        declaredType: declaredTypes.get(parsed.decl.name),
       });
     } else {
-      if (/^\s*[a-zA-Z_][a-zA-Z0-9_']*\s*=\s*reactive\b/.test(chunk.text)) {
-        warnings.push(overstepWarning(chunk.name));
-      }
+      // Reactive-headed but not translatable: demote to a plain export and
+      // say exactly why.
+      if (parsed.kind === "monadic-tail") warnings.push(monadicReactiveWarning(chunk.name));
+      else warnings.push(overstepWarning(chunk.name));
       if (!seenPlain.has(chunk.name)) {
         seenPlain.add(chunk.name);
         plainNames.push(chunk.name);
