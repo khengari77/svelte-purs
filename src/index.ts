@@ -76,6 +76,7 @@ async function transformSource(
       exportNames,
       sourceFile: filename,
       sourceContentStartLine,
+      sourceBodyLines: source.trim().split("\n").length,
     },
     options,
   );
