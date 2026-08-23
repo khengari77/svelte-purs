@@ -3,6 +3,7 @@ import {
   buildHelperSource,
   declaredTypeFromSignature,
   extractImports,
+  importReExportLine,
   inferReadInnerTypes,
   operatorSignatureWarning,
   overstepWarning,
@@ -278,7 +279,7 @@ export async function analyzeScriptWithTreeSitter(
   const body = fragment.trim();
   const helpers = reactiveDecls.map(buildHelperSource).join("\n\n");
   const imports = extractImports(fragment);
-  const reExports = imports.named.map((imp) => `svelteImport_${imp.name} = ${imp.name}`).join("\n");
+  const reExports = imports.named.map(importReExportLine).join("\n");
   const moduleSource = [
     `module ${moduleName} where`,
     "",

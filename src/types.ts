@@ -41,8 +41,13 @@ export interface AnalyzedScript {
   warnings?: string[];
   /** Imported names/namespaces that should also be reachable from Svelte
    * markup, not just inside PureScript expressions. Populated only for the
-   * single-line import forms the preprocessor understands. */
-  imports?: { named: { name: string; module: string }[]; namespaces: { module: string; alias: string }[] };
+   * single-line import forms the preprocessor understands. Names carrying
+   * `qualifiedBy` came from a hybrid `import M (a) as X` line and are only
+   * reachable as `X.a` in both PureScript and markup. */
+  imports?: {
+    named: { name: string; module: string; qualifiedBy?: string }[];
+    namespaces: { module: string; alias: string }[];
+  };
 }
 
 export interface PreprocessOptions {

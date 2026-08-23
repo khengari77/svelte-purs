@@ -2,6 +2,7 @@ import { analyzeScript } from "./rewrite.js";
 import { findScriptBlocks } from "./blocks.js";
 import { compileLibModule, compilePurescriptModule, libModuleArity } from "./compiler.js";
 import { generateScript } from "./codegen.js";
+import { importBindingName } from "./parser.js";
 import { moduleNameForFile } from "./moduleName.js";
 import path from "node:path";
 import type { AnalyzedScript, PreprocessOptions } from "./types.js";
@@ -66,7 +67,7 @@ async function transformSource(
   const exportNames = [
     ...analyzed.plainNames,
     ...analyzed.reactiveDecls.map((d) => d.helperName),
-    ...(analyzed.imports?.named.map((imp) => `svelteImport_${imp.name}`) ?? []),
+    ...(analyzed.imports?.named.map(importBindingName) ?? []),
   ];
   const { bundlePath } = await compilePurescriptModule(
     {
@@ -85,7 +86,7 @@ async function transformSource(
   for (const imp of analyzed.imports?.named ?? []) {
     if (!libDir) continue;
     const arity = libModuleArity(libDir, imp.module, imp.name);
-    if (arity !== null) importArities[imp.name] = arity;
+    if (arity !== null) importArities[importBindingName(imp)] = arity;
   }
   for (const ns of analyzed.imports?.namespaces ?? []) {
     if (!libDir) {

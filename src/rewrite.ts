@@ -3,6 +3,7 @@ import {
   classifyChunk,
   declaredTypeFromSignature,
   extractImports,
+  importReExportLine,
   inferReadInnerTypes,
   operatorSignatureWarning,
   overstepWarning,
@@ -77,7 +78,7 @@ export function analyzeScriptHeuristic(fragment: string, moduleName: string): An
   const body = fragment.trim();
   const helpers = reactiveDecls.map(helperSource).join("\n\n");
   const imports = extractImports(fragment);
-  const reExports = imports.named.map((imp) => `svelteImport_${imp.name} = ${imp.name}`).join("\n");
+  const reExports = imports.named.map(importReExportLine).join("\n");
   const moduleSource = [
     `module ${moduleName} where`,
     "",

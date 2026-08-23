@@ -312,6 +312,7 @@ total = reactive do
 <script lang="purescript">
 import Data.Cart (pricesTotal)
 import Data.Money as Money
+import Data.Money (zero) as Zeros
 
 qty :: ReactiveVar Int
 qty = reactive (pure 3)
@@ -321,12 +322,14 @@ price = reactive (pure 100)
 </script>
 <p id="line">{pricesTotal(price, qty)}</p>
 <p id="double">{Money.double(4)}</p>
+<p id="zero">{Zeros.zero}</p>
 `;
     const filename = path.join(COMP_DIR, "CartMarkup.svelte");
     const { target, component, read } = await mount(VIEW, { purescriptLibDir: LIB_DIR, filename });
 
     expect(read("line")).toBe("300");
     expect(read("double")).toBe("8");
+    expect(read("zero")).toBe("0");
 
     component.$destroy();
     target.remove();

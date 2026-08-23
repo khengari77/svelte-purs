@@ -3,6 +3,7 @@ import {
   buildHelperSource,
   classifyChunk,
   extractImports,
+  importReExportLine,
   parseReactiveDecl,
   splitTopLevelChunks,
 } from "../src/parser.js";
@@ -188,5 +189,22 @@ describe("extractImports", () => {
     // The single-line scanner does not support the wrapped list: no markup
     // names are claimed, but the module is still compiled by spago.
     expect(extractImports(fragment).named).toEqual([]);
+  });
+
+  it("treats the hybrid `import M (a) as X` form as qualified-only names", () => {
+    const fragment = ["import Data.Money (formatPrice, zero) as Money", "y = 2"].join("\n");
+    // PureScript makes the listed names qualified-only (`Money.formatPrice`),
+    // so they must NOT be claimed as bare markup names -- that would generate
+    // an unqualified re-export binding and fail the PureScript compile.
+    expect(extractImports(fragment)).toEqual({
+      named: [
+        { name: "formatPrice", module: "Data.Money", qualifiedBy: "Money" },
+        { name: "zero", module: "Data.Money", qualifiedBy: "Money" },
+      ],
+      namespaces: [],
+    });
+    expect(importReExportLine({ name: "formatPrice", module: "Data.Money", qualifiedBy: "Money" })).toBe(
+      "svelteImport_Money_formatPrice = Money.formatPrice",
+    );
   });
 });

@@ -36,13 +36,13 @@ describe("generateScript imports for markup", () => {
       }),
       "/cache/abc.js",
       "/src/Comp.svelte",
-      { importArities: { GOLD_PRICE: 0 } },
+      { importArities: { svelteImport_GOLD_PRICE: 0 } },
     );
     expect(code).toContain(`const GOLD_PRICE = __purs.svelteImport_GOLD_PRICE;`);
     expect(code).not.toContain("__uncurry");
   });
 
-  it("emits namespaces as JS namespace objects backed by the lib bundle", () => {
+  it("emits namespaces as eagerly-copied plain objects (never a Proxy)", () => {
     const code = generateScript(
       analyzed({
         imports: { named: [], namespaces: [{ module: "Data.Money", alias: "Money" }] },
@@ -52,9 +52,58 @@ describe("generateScript imports for markup", () => {
       { namespaceBundles: { Money: "/cache/lib-esm/Data.Money-123.js" } },
     );
     expect(code).toContain(`import * as Money_ns from "../cache/lib-esm/Data.Money-123.js";`);
+    // Bundlers freeze module namespaces, so values must be copied into a
+    // plain object -- a Proxy returning wrapped functions would violate the
+    // proxy invariant on every function property (the Bug 2 crash).
+    expect(code).toContain(`const Money = {};`);
     expect(code).toContain(
-      `const Money = new Proxy(Money_ns, { get: (t, p) => (typeof t[p] === "function" ? __uncurry(t[p]) : t[p]) });`,
+      `Money[k] = typeof Money_ns[k] === "function" ? __uncurry(Money_ns[k]) : Money_ns[k];`,
     );
+    expect(code).not.toContain("Proxy");
+  });
+
+  it("assembles hybrid `(names) as Alias` imports from per-name re-exports", () => {
+    const code = generateScript(
+      analyzed({
+        imports: {
+          named: [
+            { name: "formatPrice", module: "Data.Money", qualifiedBy: "Money" },
+            { name: "zero", module: "Data.Money", qualifiedBy: "Money" },
+          ],
+          namespaces: [],
+        },
+      }),
+      "/cache/abc.js",
+      "/src/Comp.svelte",
+      { importArities: { svelteImport_Money_zero: 0 } },
+    );
+    expect(code).toContain(`const Money = { formatPrice: __uncurry(__purs.svelteImport_Money_formatPrice), zero: __purs.svelteImport_Money_zero };`);
+  });
+
+  it("the emitted namespace copy works against a bundler-frozen module namespace", () => {
+    // Reproduces the Bug 2 environment exactly: rollup/Vite emit ESM
+    // namespaces as frozen, non-configurable objects. A Proxy returning
+    // wrapped functions throws `TypeError: 'get' on proxy ... did not
+    // return its actual value`; copying values into a plain object cannot.
+    const uncurry = (f: unknown) =>
+      function (...args: unknown[]) {
+        let r = f as (a: unknown) => unknown;
+        for (const a of args) r = r(a);
+        return r;
+      };
+    const curriedDouble = (x: number) => (y: number) => x * y;
+    const Money_ns = Object.freeze(
+      Object.defineProperty({ __proto__: null, double: curriedDouble }, Symbol.toStringTag, {
+        value: "Module",
+      }),
+    ) as Record<string | symbol, unknown>;
+
+    const Money: Record<string, unknown> = {};
+    for (const k of Object.keys(Money_ns)) {
+      Money[k] = typeof Money_ns[k] === "function" ? uncurry(Money_ns[k]) : Money_ns[k];
+    }
+
+    expect((Money.double as (a: number, b: number) => number)(6, 7)).toBe(42);
   });
 });
 

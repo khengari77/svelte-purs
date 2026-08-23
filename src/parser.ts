@@ -119,6 +119,10 @@ export function tailHasInfixOperator(tailExpr: string): boolean {
 export interface ImportedName {
   name: string;
   module: string;
+  /** Set for the hybrid `import M (a, b) as X` form: PureScript makes the
+   * listed names qualified-only (`X.a`), so markup access goes through an
+   * eagerly-assembled `X` object rather than bare names. */
+  qualifiedBy?: string;
 }
 
 export interface NamespaceImport {
@@ -133,15 +137,35 @@ export interface Imports {
   namespaces: NamespaceImport[];
 }
 
+/** The bundle-level export name backing an imported name in markup. */
+export function importBindingName(imp: ImportedName): string {
+  return imp.qualifiedBy
+    ? `svelteImport_${imp.qualifiedBy}_${imp.name}`
+    : `svelteImport_${imp.name}`;
+}
+
+/**
+ * The synthesized-module binding that re-exports an imported name onto the
+ * component bundle. Hybrid imports must reference the qualified path
+ * (`X.a`) because PureScript keeps those names out of unqualified scope.
+ */
+export function importReExportLine(imp: ImportedName): string {
+  const ref = imp.qualifiedBy ? `${imp.qualifiedBy}.${imp.name}` : imp.name;
+  return `${importBindingName(imp)} = ${ref}`;
+}
+
 const IMPORT_HEAD_RE =
   /^import\s+([A-Z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_']*))?/;
+
+const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_']*$/;
 
 /**
  * Records how a fragment pulls in external modules for markup use. `import
  * Data.Cart (pricesTotal)` surfaces `pricesTotal` as a script value; `import
- * Data.Money as Money` surfaces `Money.…` as a JS namespace. Basic single-line
- * forms only -- leading/middle parentheses spanning lines and `hiding` clauses
- * are left to spago and simply won't be available in markup.
+ * Data.Money as Money` surfaces `Money.…` as a JS namespace; the hybrid
+ * `import Data.Money (formatPrice) as Money` surfaces `Money.formatPrice`.
+ * Basic single-line forms only -- parentheses spanning lines and `hiding`
+ * clauses are left to spago and simply won't be available in markup.
  */
 export function extractImports(fragment: string): Imports {
   const named: ImportedName[] = [];
@@ -156,14 +180,24 @@ export function extractImports(fragment: string): Imports {
       const close = rest.indexOf(")");
       if (close === -1) continue;
       const list = rest.slice(1, close);
+      // `import M (a) as X`: PureScript makes `a` qualified-only, so record
+      // it under its alias instead of claiming the bare name for markup.
+      const tail = rest.slice(close + 1).trim();
+      const aliasMatch = tail.match(/^as\s+([A-Za-z_][A-Za-z0-9_']*)$/);
       for (const raw of list.split(",")) {
         const item = raw.trim();
-        if (/^[a-z_][a-zA-Z0-9_']*$/.test(item)) named.push({ name: item, module });
+        if (/^[a-z_][a-zA-Z0-9_']*$/.test(item)) {
+          named.push(
+            aliasMatch && IDENT_RE.test(aliasMatch[1])
+              ? { name: item, module, qualifiedBy: aliasMatch[1] }
+              : { name: item, module },
+          );
+        }
       }
       continue;
     }
     if (m[2]) {
-      if (/^[A-Za-z_][A-Za-z0-9_']*$/.test(m[2])) namespaces.push({ module, alias: m[2] });
+      if (IDENT_RE.test(m[2])) namespaces.push({ module, alias: m[2] });
       continue;
     }
   }

@@ -121,16 +121,21 @@ PureScript expressions. Both forms work:
 <script lang="purescript">
 import Data.Cart (pricesTotal)   -- named import -> plain markup value
 import Data.Money as Money       -- qualified import -> JS namespace
+import Data.Money (zero) as Zero -- hybrid form -> qualified-only namespace
 </script>
 
 <p>{pricesTotal(price, qty)}</p>
 <p>{Money.double(4)}</p>
+<p>{Zero.zero}</p>
 ```
 
 Named imports are re-exported (and uncurried, so `pricesTotal(a, b)` calls
-flat). The namespace is proxied so `Money.fn(...)` is uncurried and plain
-values (`Money.zero`) pass through untouched. Both require `purescriptLibDir`
-for the modules to resolve.
+flat). The `Money` namespace is a plain object copied from the compiled lib
+bundle with every function pre-uncurried — no lazy wrapping, so it behaves the
+same under every bundler. In the hybrid form PureScript makes the listed names
+qualified-only, and svelte-purs follows suit: they are reachable as
+`Zero.zero`, never bare. Both require `purescriptLibDir` for the modules to
+resolve.
 
 ## Error positions
 
