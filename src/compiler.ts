@@ -105,6 +105,17 @@ function annotateFailure(text: string, workspaceDir: string): string {
       `svelte-purs expects its compile workspace at ${workspaceDir}; if it looks corrupted, delete the cache directory and rebuild.`,
     ].join("\n");
   }
+  if (/\bPrim\.Partial\b/.test(text)) {
+    return [
+      text,
+      "",
+      "The `Partial` constraint means a partial function was called without proof that its",
+      "argument is valid -- typically `Data.Array.unsafeIndex`, or `head`/`tail` from",
+      "`Data.Array.Partial`. Either wrap the call site in `unsafePartial (...)` (from",
+      "`Partial.Unsafe`) once you know the index cannot be out of range, or prefer total",
+      "alternatives like `Data.Array.index`, which returns a `Maybe`.",
+    ].join("\n");
+  }
   return text;
 }
 
@@ -290,6 +301,10 @@ export interface CompileRequest {
   sourceFile?: string;
   /** 1-based line in `sourceFile` where the `<script lang="purescript">` body begins. */
   sourceContentStartLine?: number;
+  /** Number of lines in the verbatim body (the trimmed fragment). Positions
+   * past this in the synthesized module are generated helper/re-export code
+   * and must not be line-mapped back onto the author's file. */
+  sourceBodyLines?: number;
 }
 
 /** Fixed number of module lines before the component fragment in the synthesized source. */
@@ -297,7 +312,12 @@ const SYNTH_HEADER_LINES = 5;
 
 interface SpagoErrorRemap {
   workspaceDir: string;
-  component?: { moduleName: string; sourceFile: string; sourceContentStartLine: number };
+  component?: {
+    moduleName: string;
+    sourceFile: string;
+    sourceContentStartLine: number;
+    bodyLines?: number;
+  };
   libDir?: string;
 }
 
@@ -305,8 +325,10 @@ interface SpagoErrorRemap {
  * Rewrites spago error positions that point into the compile workspace back to
  * the author's files: `src/SveltePurs.Component.XH<hash>.purs:7:7` becomes
  * `Probe.svelte:<line>:7`, and `src/Data/Money.purs` becomes the user's lib
- * file. Line mapping is best-effort (the synthesized module is the component
- * fragment verbatim after a fixed header).
+ * file. Line mapping is exact for the verbatim body (fragment copied after a
+ * fixed header). Positions past the body are generated helper/re-export code:
+ * they are labeled as such instead of being mapped onto fabricated source
+ * lines.
  */
 function remapWorkspaceErrors(text: string, ctx: SpagoErrorRemap): string {
   const srcDir = path.join(ctx.workspaceDir, "src");
@@ -325,13 +347,17 @@ function remapWorkspaceErrors(text: string, ctx: SpagoErrorRemap): string {
       if (ctx.component) {
         const synthRel = `src/${ctx.component.moduleName}.purs`;
         if (file === synthRel || abs === path.join(ctx.workspaceDir, synthRel)) {
-          // Synthesized line 6 is fragment line 1.
+          const { sourceFile, sourceContentStartLine, bodyLines } = ctx.component;
+          // Synthesized line SYNTH_HEADER_LINES + 1 is fragment line 1.
           const fragLine = lineNo - SYNTH_HEADER_LINES - 1;
-          if (fragLine >= 0) {
-            const svelteLine = ctx.component.sourceContentStartLine + fragLine;
-            return line.replace(loc, `${ctx.component.sourceFile}:${svelteLine}:${colNo}`);
+          const inBody = bodyLines === undefined || (fragLine >= 0 && fragLine < bodyLines);
+          if (!inBody) {
+            // Generated region (helpers/re-exports/header) -- do not fake a
+            // source position; the message below names the generated binding.
+            return line.replace(loc, `${sourceFile} [generated helper code]`);
           }
-          return line.replace(loc, `${ctx.component.sourceFile}:${colNo}:?`);
+          const svelteLine = sourceContentStartLine + fragLine;
+          return line.replace(loc, `${sourceFile}:${svelteLine}:${colNo}`);
         }
       }
 
@@ -401,6 +427,7 @@ export async function compilePurescriptModule(
             moduleName: req.moduleName,
             sourceFile: req.sourceFile,
             sourceContentStartLine: req.sourceContentStartLine,
+            bodyLines: req.sourceBodyLines,
           }
         : undefined,
     libDir,
