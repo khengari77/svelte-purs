@@ -127,8 +127,8 @@ describe("diagnostics for unsupported reactive forms", () => {
     const fragment = [
       "dateOf = reactive do",
       "  y <- read year",
-      "  let day = 15",
-      "  pure (show day <> show y)",
+      "  v <- someAction y",
+      "  pure (show v)",
     ].join("\n");
     const analyzed = await analyzeScript(fragment, "SveltePurs.Component.Overstep");
     expect(analyzed.warnings ?? []).toHaveLength(1);
@@ -162,6 +162,69 @@ describe("diagnostics for unsupported reactive forms", () => {
     ].join("\n");
     const analyzed = await analyzeScript(fragment, "SveltePurs.Component.SignedInfix");
     expect(analyzed.warnings ?? []).toEqual([]);
+  });
+
+  it("does not flag case-arm arrows as infix operators", async () => {
+    const fragment = [
+      "count :: ReactiveVar Int",
+      "count = reactive (pure 0)",
+      "label = reactive do",
+      "  n <- read count",
+      "  case n of",
+      '    0 -> "zero"',
+      '    _ -> "many"',
+    ].join("\n");
+    const analyzed = await analyzeScript(fragment, "SveltePurs.Component.CaseTail");
+    expect(analyzed.warnings ?? []).toEqual([]);
+    expect(analyzed.reactiveDecls.map((d) => d.name)).toEqual(["count", "label"]);
+  });
+});
+
+describe("extended DSL bodies (issue #1): let steps and arbitrary tails", () => {
+  const LET_CASE = [
+    "count :: ReactiveVar Int",
+    "count = reactive (pure 0)",
+    "label :: ReactiveVar String",
+    "label = reactive do",
+    "  n <- read count",
+    "  let doubled = n * 2",
+    "  pure case doubled of",
+    '    0 -> "none"',
+    '    _ -> "some"',
+  ].join("\n");
+
+  it("both analyzers translate the let+case body identically", async () => {
+    const heur = analyzeScriptHeuristic(LET_CASE, "SveltePurs.Component.Extended");
+    if (await treeSitterAvailable()) {
+      const ts = await analyzeScript(LET_CASE, "SveltePurs.Component.Extended");
+      expect(ts.reactiveDecls).toEqual(heur.reactiveDecls);
+    }
+    const label = heur.reactiveDecls.find((d) => d.name === "label")!;
+    expect(label.tailExpr).toBe(
+      'let doubled = n * 2 in case doubled of\n    0 -> "none"\n    _ -> "some"',
+    );
+    // The verbatim binding still ships in the module for purs to type-check.
+    expect(heur.moduleSource).toContain("pure case doubled of");
+  });
+
+  it("demotes monadic-style tails with the targeted diagnostic on both paths", async () => {
+    const fragment = [
+      "discounted :: ReactiveVar Int",
+      "discounted = reactive (pure 5)",
+      "shipping = reactive do",
+      "  s <- read discounted",
+      "  case s of",
+      "    0 -> pure 0",
+      "    _ -> pure 15",
+    ].join("\n");
+    const heur = analyzeScriptHeuristic(fragment, "SveltePurs.Component.Monadic");
+    expect(heur.warnings?.join(" ")).toContain("monadic-style control flow");
+    expect(heur.plainNames).toContain("shipping");
+    if (await treeSitterAvailable()) {
+      const ts = await analyzeScript(fragment, "SveltePurs.Component.Monadic");
+      expect(ts.warnings).toEqual(heur.warnings);
+      expect(ts.reactiveDecls).toEqual(heur.reactiveDecls);
+    }
   });
 });
 

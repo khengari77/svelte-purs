@@ -207,6 +207,42 @@ msg = reactive do
     },
     120000,
   );
+
+  it(
+    "translates let steps and case tails in a derived body (issue #1)",
+    async () => {
+      installDom();
+      const CASED = `
+<script lang="purescript">
+count :: ReactiveVar Int
+count = reactive (pure 0)
+
+label :: ReactiveVar String
+label = reactive do
+  n <- read count
+  let doubled = n * 2
+  pure case doubled of
+    0 -> "none"
+    _ -> "some"
+</script>
+
+<p id="label">{label}</p>
+<button id="inc" on:click={() => count = count + 1}>+</button>
+`;
+      const filename = path.join(COMP_DIR, "Cased.svelte");
+      const { target, component, read } = await mount(CASED, { filename });
+
+      expect(read("label")).toBe("none");
+
+      target.querySelector<HTMLButtonElement>("#inc")!.click();
+      await sleep();
+      expect(read("label")).toBe("some");
+
+      component.$destroy();
+      target.remove();
+    },
+    120000,
+  );
 });
 
 describe("purescriptLibDir: shared PureScript across components", () => {
