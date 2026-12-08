@@ -1,3 +1,12 @@
+/** What markup needs to know about a callable PureScript binding. */
+export interface MarkupCallableInfo {
+  /** Visible arguments (top-level `->` arrows). */
+  arity: number;
+  /** The signature has a top-level `=>` constraint, so JavaScript cannot
+   * supply the implicit dictionary arguments. */
+  constrained?: boolean;
+}
+
 export interface ReactiveRead {
   /** The name bound in `boundVar <- read sourceVar`. */
   boundVar: string;
@@ -36,6 +45,10 @@ export interface AnalyzedScript {
    * compiles these curried, so codegen wraps them in an uncurrying adapter to
    * allow flat JS calls like `add(count, 1)`. */
   functions: string[];
+  /** Number of declared parameters for each entry in {@link functions}, when
+   * it can be determined from the binding head. Used to keep adapters safe
+   * when PureScript functions are passed to Array callbacks. */
+  functionArities?: Record<string, number>;
   /** Non-fatal diagnostics to surface to the author (e.g. a reactive binding
    * that had to be demoted to a plain export). Printed by the preprocessor. */
   warnings?: string[];

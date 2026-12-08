@@ -252,6 +252,7 @@ export async function analyzeScriptWithTreeSitter(
   const reactiveDecls: ReactiveDecl[] = [];
   const plainNames: string[] = [];
   const functions: string[] = [];
+  const functionArities: Record<string, number> = {};
   const seenPlain = new Set<string>();
   const declaredTypes = new Map<string, string>();
   const warnings: string[] = [];
@@ -287,7 +288,10 @@ export async function analyzeScriptWithTreeSitter(
       if (!seenPlain.has(binding.name)) {
         seenPlain.add(binding.name);
         plainNames.push(binding.name);
-        if (binding.patternCount > 0) functions.push(binding.name);
+        if (binding.patternCount > 0) {
+          functions.push(binding.name);
+          functionArities[binding.name] = binding.patternCount;
+        }
       }
     }
   }
@@ -318,5 +322,5 @@ export async function analyzeScriptWithTreeSitter(
     "",
   ].join("\n");
 
-  return { moduleSource, moduleName, reactiveDecls, plainNames, functions, warnings, imports };
+  return { moduleSource, moduleName, reactiveDecls, plainNames, functions, functionArities, warnings, imports };
 }

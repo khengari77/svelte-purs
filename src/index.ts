@@ -1,14 +1,28 @@
 import { analyzeScript } from "./rewrite.js";
 import { findScriptBlocks } from "./blocks.js";
-import { compileLibModule, compilePurescriptModule, libModuleArity } from "./compiler.js";
+import {
+  compileLibModule,
+  compilePurescriptModule,
+  libModuleArities,
+  libModuleInfo,
+} from "./compiler.js";
 import { generateScript } from "./codegen.js";
 import { importBindingName } from "./parser.js";
 import { moduleNameForFile } from "./moduleName.js";
+import { validateMarkup, type MarkupCallables } from "./markup.js";
 import path from "node:path";
-import type { AnalyzedScript, PreprocessOptions } from "./types.js";
+import type { AnalyzedScript, MarkupCallableInfo, PreprocessOptions } from "./types.js";
 
 export { analyzeScript, analyzeScriptHeuristic } from "./rewrite.js";
-export { compilePurescriptModule, compileLibModule, libModuleArity, PurescriptCompileError } from "./compiler.js";
+export {
+  compilePurescriptModule,
+  compileLibModule,
+  libModuleArity,
+  libModuleInfo,
+  libModuleArities,
+  PurescriptCompileError,
+} from "./compiler.js";
+export { validateMarkup } from "./markup.js";
 export { generateScript } from "./codegen.js";
 export { moduleNameForFile } from "./moduleName.js";
 export { purescriptLib } from "./vite.js";
@@ -52,12 +66,17 @@ function startLineForContent(full: string, content: string, contentOffset: numbe
   return lineNumberAt(full, contentOffset + (first >= 0 ? first : 0));
 }
 
+interface TransformResult {
+  code: string;
+  callables: MarkupCallables;
+}
+
 async function transformSource(
   source: string,
   filename: string,
   sourceContentStartLine: number,
   options: PreprocessOptions,
-): Promise<string> {
+): Promise<TransformResult> {
   const moduleName = moduleNameForFile(filename);
   const analyzed: AnalyzedScript = await analyzeScript(source, moduleName);
   for (const warning of analyzed.warnings ?? []) {
@@ -82,13 +101,24 @@ async function transformSource(
   );
 
   const libDir = options.purescriptLibDir ? path.resolve(options.purescriptLibDir) : undefined;
-  const importArities: Record<string, number> = {};
+  const importInfos: Record<string, MarkupCallableInfo> = {};
   const namespaceBundles: Record<string, string> = {};
+  const namespaceInfos: Record<string, Record<string, MarkupCallableInfo>> = {};
+  const callables: MarkupCallables = new Map();
+
+  for (const name of analyzed.functions) {
+    const arity = analyzed.functionArities?.[name];
+    if (arity !== undefined) callables.set(name, { arity });
+  }
+
   for (const imp of analyzed.imports?.named ?? []) {
     if (!libDir) continue;
-    const arity = libModuleArity(libDir, imp.module, imp.name);
-    if (arity !== null) importArities[importBindingName(imp)] = arity;
+    const info = libModuleInfo(libDir, imp.module, imp.name);
+    if (!info) continue;
+    importInfos[importBindingName(imp)] = info;
+    callables.set(imp.qualifiedBy ? `${imp.qualifiedBy}.${imp.name}` : imp.name, info);
   }
+
   for (const ns of analyzed.imports?.namespaces ?? []) {
     if (!libDir) {
       console.warn(
@@ -99,6 +129,11 @@ async function transformSource(
     try {
       const { bundlePath: libBundlePath } = await compileLibModule(ns.module, options);
       namespaceBundles[ns.alias] = libBundlePath;
+      const members = libModuleArities(libDir, ns.module);
+      namespaceInfos[ns.alias] = members;
+      for (const [name, info] of Object.entries(members)) {
+        callables.set(`${ns.alias}.${name}`, info);
+      }
     } catch (error) {
       console.warn(
         `svelte-purs: could not compile namespace import "${ns.module} as ${ns.alias}" for markup: ${
@@ -108,7 +143,15 @@ async function transformSource(
     }
   }
 
-  return generateScript(analyzed, bundlePath, filename, { importArities, namespaceBundles });
+  return {
+    code: generateScript(analyzed, bundlePath, filename, {
+      importInfos,
+      localFunctionArities: analyzed.functionArities,
+      namespaceBundles,
+      namespaceInfos,
+    }),
+    callables,
+  };
 }
 
 const MISSING_FILENAME_ERROR =
@@ -140,12 +183,14 @@ export function purescript(options: PreprocessOptions = {}) {
       // fixed header, so spago's line numbers map back through the line where
       // the fragment's first non-blank line sits in this file.
       const contentStartOffset = purescriptBlock.end - purescriptBlock.content.length - CLOSE_TAG.length;
-      const generated = await transformSource(
+      const transformed = await transformSource(
         purescriptBlock.content,
         input.filename,
         startLineForContent(input.content, purescriptBlock.content, contentStartOffset),
         options,
       );
+      validateMarkup(input.content, input.filename, transformed.callables);
+      const generated = transformed.code;
 
       const companions = blocks.filter((b) => !b.isPurescript && !b.moduleContext);
       if (companions.length > 1) {
@@ -187,9 +232,13 @@ export function purescript(options: PreprocessOptions = {}) {
         throw new Error(MISSING_FILENAME_ERROR);
       }
       // The script hook receives the body alone, so position 0 is line 1.
-      return {
-        code: await transformSource(input.content, input.filename, startLineForContent(input.content, input.content, 0), options),
-      };
+      const transformed = await transformSource(
+        input.content,
+        input.filename,
+        startLineForContent(input.content, input.content, 0),
+        options,
+      );
+      return { code: transformed.code };
     },
   };
 }
