@@ -136,7 +136,7 @@ describe("purescriptLib: the Vite plugin", () => {
     const code = await plugin.load?.("\0svelte-purs:Data.Products");
     expect(code?.code).toContain("Data.Products");
     expect(code?.code).toContain("sku");
-    expect(plugin.load?.("\0unrelated")).resolves.toBeNull();
+    await expect(plugin.load?.("\0unrelated")).resolves.toBeNull();
   });
 
   it("full-reloads when a lib .purs file changes", () => {

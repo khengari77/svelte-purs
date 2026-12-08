@@ -111,7 +111,6 @@ async function main() {
     "{{sveltePursSpec}}": args.source,
   };
 
-  let count = 0;
   for (const file of walk(TEMPLATE_DIR)) {
     const rel = path.relative(TEMPLATE_DIR, file);
     const out = path.join(target, rel);
@@ -121,7 +120,6 @@ async function main() {
       content = content.split(token).join(value);
     }
     fs.writeFileSync(out, content);
-    count++;
   }
 
   console.log(`\n  Created a Svelte + PureScript project in ./${projectName}`);

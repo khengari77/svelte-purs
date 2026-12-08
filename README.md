@@ -293,7 +293,7 @@ instance script is an error.
 npm install
 npm run build     # compile TypeScript
 npm test          # full test suite (vitest)
-npm run test:unit # parser + rewrite tests only
+npm run test:fast # unit + property suites (no spago)
 ```
 
 The examples live next to this repo and use the built `dist`:
