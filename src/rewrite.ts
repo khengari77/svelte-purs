@@ -33,6 +33,7 @@ export function analyzeScriptHeuristic(fragment: string, moduleName: string): An
   const reactiveDecls: ReactiveDecl[] = [];
   const plainNames: string[] = [];
   const functions: string[] = [];
+  const functionArities: Record<string, number> = {};
   const seenPlain = new Set<string>();
   const declaredTypes = new Map<string, string>();
   for (const chunk of chunks) {
@@ -52,7 +53,10 @@ export function analyzeScriptHeuristic(fragment: string, moduleName: string): An
       if (!seenPlain.has(chunk.name)) {
         seenPlain.add(chunk.name);
         plainNames.push(chunk.name);
-        if (chunk.params.length > 0) functions.push(chunk.name);
+        if (chunk.params.length > 0) {
+          functions.push(chunk.name);
+          functionArities[chunk.name] = chunk.params.length;
+        }
       }
       continue;
     }
@@ -70,7 +74,10 @@ export function analyzeScriptHeuristic(fragment: string, moduleName: string): An
       if (!seenPlain.has(chunk.name)) {
         seenPlain.add(chunk.name);
         plainNames.push(chunk.name);
-        if (chunk.params.length > 0) functions.push(chunk.name);
+        if (chunk.params.length > 0) {
+          functions.push(chunk.name);
+          functionArities[chunk.name] = chunk.params.length;
+        }
       }
     }
   }
@@ -101,7 +108,7 @@ export function analyzeScriptHeuristic(fragment: string, moduleName: string): An
     "",
   ].join("\n");
 
-  return { moduleSource, moduleName, reactiveDecls, plainNames, functions, warnings, imports };
+  return { moduleSource, moduleName, reactiveDecls, plainNames, functions, functionArities, warnings, imports };
 }
 
 /**
