@@ -1,15 +1,15 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { analyzeScriptHeuristic } from "../src/rewrite.js";
+import { envInt } from "./support/env.js";
 import { expectedOut1, expectedOut2, moduleArb, renderModule, MODULE_NAME } from "./arbitraries/reactiveModule.js";
 
 /**
  * The real purs compiler as a semantic oracle: compile generated modules,
  * execute the output and compare with values computed from the generator.
- * Runs in the `integration` project (it needs spago); FC_ORACLE_RUNS scales it
- * for the nightly job.
+ * Runs in the `integration` project (it needs spago); FC_ORACLE_RUNS scales it.
  */
-const ORACLE_RUNS = Number(process.env.FC_ORACLE_RUNS ?? 6);
+const ORACLE_RUNS = envInt("FC_ORACLE_RUNS") ?? 6;
 
 describe("property: compile oracle runs the generated counterparts", () => {
   it(

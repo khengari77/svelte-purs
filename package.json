@@ -16,7 +16,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "prepare": "npm run build",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json",
+    "typecheck": "tsc -p tsconfig.test.json",
     "lint": "eslint .",
     "lint:package": "publint && attw --pack . --profile esm-only",
     "test": "vitest run",
@@ -59,7 +59,6 @@
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
-    "@fast-check/vitest": "^0.3.0",
     "@types/jsdom": "^28.0.3",
     "@types/node": "^22.0.0",
     "@vitest/coverage-v8": "^2.1.9",
