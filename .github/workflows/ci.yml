@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    name: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run build
+      - run: npm run lint:package
+
+  fast:
+    name: fast (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      # fast-check prints the seed and shrink path of any failure; replay
+      # locally with FC_SEED=<seed>.
+      - run: npm run test:fast
+
+  integration:
+    name: integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      # Registry metadata and package tarballs only. Test cacheDirs are never
+      # cached, so every run exercises the cold build path.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/spago-nodejs
+          key: spago-${{ runner.os }}-${{ hashFiles('package-lock.json', 'purescript-lib/spago.yaml') }}
+          restore-keys: spago-${{ runner.os }}-
+      - run: npm ci
+      - run: npm run build
+      # The full suite with coverage; thresholds in vitest.config.ts are the
+      # ratchet floor.
+      - run: npm run test:coverage
+      - name: Upload generated workspaces
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: spago-workspaces
+          path: |
+            node_modules/.cache/svelte-purs*/**/spago.yaml
+            node_modules/.cache/svelte-purs*/**/src/**
+            !node_modules/.cache/svelte-purs*/**/.spago/**
+            !node_modules/.cache/svelte-purs*/**/output/**
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: coverage/
+          if-no-files-found: ignore
+          retention-days: 7

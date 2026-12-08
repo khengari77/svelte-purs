@@ -51,7 +51,7 @@ function installDom(): JSDOM {
   ]) {
     const value = dom.window[key as keyof typeof dom.window];
     try {
-      (globalThis as Record<string, unknown>)[key] = value;
+      g[key] = value;
     } catch {
       // Read-only (e.g. navigator/crypto are getters in modern Node).
       Object.defineProperty(globalThis, key, { value, writable: true, configurable: true });
