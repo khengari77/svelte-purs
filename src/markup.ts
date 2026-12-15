@@ -106,13 +106,6 @@ function skipTrivia(text: string, i: number): number {
   return j;
 }
 
-function previousNonSpace(text: string, i: number): string | null {
-  for (let j = i - 1; j >= 0; j--) {
-    if (!/\s/.test(text[j])) return text[j];
-  }
-  return null;
-}
-
 /**
  * Finds the `{...}` expressions Svelte will evaluate, skipping script/style
  * bodies and HTML comments. Balanced braces are found with string, template,
