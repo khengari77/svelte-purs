@@ -5,9 +5,10 @@ import {
   extractImports,
   importReExportLine,
   inferReadInnerTypes,
+  monadicReactiveWarning,
   operatorSignatureWarning,
   overstepWarning,
-  parseReactiveDecl,
+  parseReactiveDeclDetailed,
   splitTopLevelChunks,
   tailHasInfixOperator,
 } from "./parser.js";
@@ -32,6 +33,7 @@ export function analyzeScriptHeuristic(fragment: string, moduleName: string): An
   const reactiveDecls: ReactiveDecl[] = [];
   const plainNames: string[] = [];
   const functions: string[] = [];
+  const functionArities: Record<string, number> = {};
   const seenPlain = new Set<string>();
   const declaredTypes = new Map<string, string>();
   for (const chunk of chunks) {
@@ -45,21 +47,37 @@ export function analyzeScriptHeuristic(fragment: string, moduleName: string): An
   const warnings: string[] = [];
   for (const chunk of chunks) {
     if (chunk.kind !== "binding") continue;
-    const parsed = parseReactiveDecl(chunk.text, chunk.name);
-    if (parsed) {
-      reactiveDecls.push({
-        ...parsed,
-        helperName: `svelteReactive_${parsed.name}`,
-        declaredType: declaredTypes.get(parsed.name),
-      });
-    } else {
-      if (/^\s*[a-zA-Z_][a-zA-Z0-9_']*\s*=\s*reactive\b/.test(chunk.text)) {
-        warnings.push(overstepWarning(chunk.name));
-      }
+    const parsed = parseReactiveDeclDetailed(chunk.text, chunk.name);
+    if (parsed === null) {
+      // Not reactive-headed: an ordinary compiled export.
       if (!seenPlain.has(chunk.name)) {
         seenPlain.add(chunk.name);
         plainNames.push(chunk.name);
-        if (chunk.params.length > 0) functions.push(chunk.name);
+        if (chunk.params.length > 0) {
+          functions.push(chunk.name);
+          functionArities[chunk.name] = chunk.params.length;
+        }
+      }
+      continue;
+    }
+    if (parsed.kind === "ok") {
+      reactiveDecls.push({
+        ...parsed.decl,
+        helperName: `svelteReactive_${parsed.decl.name}`,
+        declaredType: declaredTypes.get(parsed.decl.name),
+      });
+    } else {
+      // Reactive-headed but not translatable: demote to a plain export and
+      // say exactly why.
+      if (parsed.kind === "monadic-tail") warnings.push(monadicReactiveWarning(chunk.name));
+      else warnings.push(overstepWarning(chunk.name));
+      if (!seenPlain.has(chunk.name)) {
+        seenPlain.add(chunk.name);
+        plainNames.push(chunk.name);
+        if (chunk.params.length > 0) {
+          functions.push(chunk.name);
+          functionArities[chunk.name] = chunk.params.length;
+        }
       }
     }
   }
@@ -90,7 +108,7 @@ export function analyzeScriptHeuristic(fragment: string, moduleName: string): An
     "",
   ].join("\n");
 
-  return { moduleSource, moduleName, reactiveDecls, plainNames, functions, warnings, imports };
+  return { moduleSource, moduleName, reactiveDecls, plainNames, functions, functionArities, warnings, imports };
 }
 
 /**

@@ -5,6 +5,7 @@ import {
   extractImports,
   importReExportLine,
   parseReactiveDecl,
+  parseReactiveDeclDetailed,
   splitTopLevelChunks,
 } from "../src/parser.js";
 import type { ReactiveDecl } from "../src/types.js";
@@ -98,15 +99,49 @@ describe("parseReactiveDecl", () => {
     expect(parseReactiveDecl("x = reactive (pure\n  foo)", "x")).toBeNull();
   });
 
-  it("rejects reads of non-identifiers and non-pure tails", () => {
+  it("rejects reads of non-identifiers; let steps now translate", () => {
     const bad1 = ["x = reactive do", "  v <- read (getVar y)", "  pure v"].join("\n");
     expect(parseReactiveDecl(bad1, "x")).toBeNull();
-    const bad2 = ["x = reactive do", "  v <- read y", "  let z = 1", "  pure z"].join("\n");
-    expect(parseReactiveDecl(bad2, "x")).toBeNull();
+    // Since issue #1 support: single-line `let` steps splice onto the tail.
+    const withLet = ["x = reactive do", "  v <- read y", "  let z = 1", "  pure z"].join("\n");
+    expect(parseReactiveDecl(withLet, "x")).toMatchObject({ tailExpr: "let z = 1 in z" });
   });
 
   it("rejects a mismatched name", () => {
     expect(parseReactiveDecl("count = reactive (pure 0)", "other")).toBeNull();
+  });
+
+  it("splices single-line let steps and strips the pure head of a multi-line case tail", () => {
+    const chunk = [
+      "label = reactive do",
+      "  n <- read count",
+      "  let doubled = n * 2",
+      "  pure case doubled of",
+      '    0 -> "none"',
+      '    _ -> "some"',
+    ].join("\n");
+    expect(parseReactiveDecl(chunk, "label")).toEqual({
+      name: "label",
+      reads: [{ boundVar: "n", sourceVar: "count" }],
+      tailExpr: 'let doubled = n * 2 in case doubled of\n    0 -> "none"\n    _ -> "some"',
+    });
+  });
+
+  it("classifies monadic-style tails for a targeted diagnostic", () => {
+    const chunk = [
+      "ship = reactive do",
+      "  s <- read discounted",
+      "  case s of",
+      "    0 -> pure 0",
+      "    _ -> pure 15",
+    ].join("\n");
+    expect(parseReactiveDeclDetailed(chunk, "ship")).toEqual({ kind: "monadic-tail" });
+    expect(parseReactiveDecl(chunk, "ship")).toBeNull();
+  });
+
+  it("still rejects unsupported intermediate statements as generic oversteps", () => {
+    const chunk = ["x = reactive do", "  v <- someAction", "  pure v"].join("\n");
+    expect(parseReactiveDeclDetailed(chunk, "x")).toEqual({ kind: "unsupported" });
   });
 });
 

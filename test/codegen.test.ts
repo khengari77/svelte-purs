@@ -26,7 +26,7 @@ describe("generateScript imports for markup", () => {
       "/src/Comp.svelte",
     );
     expect(code).toContain(`const pricesTotal = __uncurry(__purs.svelteImport_pricesTotal);`);
-    expect(code).toContain(`function __uncurry(f) {`);
+    expect(code).toContain(`function __uncurry(f, arity) {`);
   });
 
   it("keeps arity-0 imports as plain values", () => {
@@ -56,9 +56,8 @@ describe("generateScript imports for markup", () => {
     // plain object -- a Proxy returning wrapped functions would violate the
     // proxy invariant on every function property (the Bug 2 crash).
     expect(code).toContain(`const Money = {};`);
-    expect(code).toContain(
-      `Money[k] = typeof Money_ns[k] === "function" ? __uncurry(Money_ns[k]) : Money_ns[k];`,
-    );
+    expect(code).toContain(`for (const k of Object.keys(Money_ns)) {`);
+    expect(code).toContain(`Money[k] = Money_arity[k] === 0 ? v : __uncurry(v, Money_arity[k]);`);
     expect(code).not.toContain("Proxy");
   });
 
@@ -153,6 +152,27 @@ describe("generateScript", () => {
       "/src/Comp.svelte",
     );
     expect(code).toContain(`$: sum = __uncurry(__purs.svelteReactive_sum)(r1, r2);`);
+  });
+
+  it("defines __uncurry even when the only binding is a single-read derived var", () => {
+    // Regression: `$:` always routes through __uncurry, so a component whose
+    // sole export is a one-read derived var still needs the adapter emitted.
+    const code = generateScript(
+      analyzed({
+        reactiveDecls: [
+          {
+            name: "label",
+            helperName: "svelteReactive_label",
+            reads: [{ boundVar: "n", sourceVar: "count" }],
+            tailExpr: "(show n)",
+          },
+        ],
+      }),
+      "/cache/abc.js",
+      "/src/Comp.svelte",
+    );
+    expect(code).toContain(`$: label = __uncurry(__purs.svelteReactive_label)(count);`);
+    expect(code).toContain("function __uncurry(f, arity) {");
   });
 
   it("skips the import and helpers when there is nothing to expose", () => {
