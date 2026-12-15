@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  # PRs share one group per ref, so a new push cancels the superseded run.
+  # Every other run is grouped by commit: GitHub keeps only one *pending* run
+  # per group even without cancel-in-progress, so a per-ref group on master
+  # would silently skip commits in a burst of pushes.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    name: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      # `npm ci` runs `prepare`, which builds dist/ with tsconfig.json; a
+      # build-only type error fails here.
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run lint:package
+
+  fast:
+    name: fast (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # package.json engines: >=22.5 (spago@1.0.4 requires it).
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      # fast-check prints the seed and shrink path of any failure; replay
+      # locally with FC_SEED=<seed>.
+      - run: npm run test:fast
+
+  integration:
+    name: integration (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      # The spago registry cache rolls over weekly, so a broken registry or a
+      # yanked package surfaces within a week instead of hiding behind an
+      # ever-older restore-key match.
+      - id: week
+        run: echo "id=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      # Registry metadata and package tarballs only. Test cacheDirs are never
+      # cached, so every run exercises the cold build path.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/spago-nodejs
+          key: spago-${{ runner.os }}-${{ steps.week.outputs.id }}-${{ hashFiles('package-lock.json', 'purescript-lib/spago.yaml', 'src/compiler.ts') }}
+          restore-keys: spago-${{ runner.os }}-${{ steps.week.outputs.id }}-
+      - run: npm ci
+      # The full suite with coverage; thresholds in vitest.config.ts are the
+      # ratchet floor. The seed is pinned so the measured coverage does not
+      # vary between runs; the fast job keeps random seeds.
+      - run: npm run test:coverage
+        env:
+          FC_SEED: "1"
+          # Tests that mkdtemp under os.tmpdir() land here, and with CI set
+          # they keep their dirs (test/support/tmp.ts), so a failure's
+          # workspaces can be uploaded below.
+          TMPDIR: ${{ runner.temp }}
+      - name: Upload generated workspaces
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: spago-workspaces-node${{ matrix.node }}
+          path: |
+            node_modules/.cache/svelte-purs*/**/spago.yaml
+            node_modules/.cache/svelte-purs*/**/src/**
+            ${{ runner.temp }}/svelte-purs-*/**/spago.yaml
+            ${{ runner.temp }}/svelte-purs-*/**/src/**
+            !node_modules/.cache/**/.spago/**
+            !node_modules/.cache/**/output/**
+            !${{ runner.temp }}/**/.spago/**
+            !${{ runner.temp }}/**/output/**
+          # node_modules/.cache is a dot-directory; without this nothing matches.
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-node${{ matrix.node }}
+          path: coverage/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The one check branch protection requires. Matrix job names change when
+  # the matrix does; requiring them directly leaves PRs waiting forever on a
+  # check that no longer exists.
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [static, fast, integration]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: A required job failed, was cancelled or was skipped
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: exit 1
+      - run: echo "static, fast and integration all passed"

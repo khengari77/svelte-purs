@@ -96,7 +96,7 @@ function reactiveArgument(rhs: Parser.SyntaxNode): Parser.SyntaxNode | null {
   return null;
 }
 
-function extractReactiveBind(stmt: Parser.SyntaxNode, source: string): ReactiveRead | null {
+function extractReactiveBind(stmt: Parser.SyntaxNode): ReactiveRead | null {
   const bindPattern = stmt.namedChildren.find((c) => c.type === "bind_pattern");
   if (!bindPattern) return null;
   const pattern = bindPattern.namedChildren.find((c) => c.type.startsWith("pat"));
@@ -156,7 +156,7 @@ function extractReactive(arg: Parser.SyntaxNode, source: string): ExtractedReact
     if (statements.length === 0) return null;
     const reads: ReactiveRead[] = [];
     for (const stmt of statements.slice(0, -1)) {
-      const read = extractReactiveBind(stmt, source);
+      const read = extractReactiveBind(stmt);
       if (!read) return null;
       reads.push(read);
     }

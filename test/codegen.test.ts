@@ -87,8 +87,8 @@ describe("generateScript imports for markup", () => {
     // return its actual value`; copying values into a plain object cannot.
     const uncurry = (f: unknown) =>
       function (...args: unknown[]) {
-        let r = f as (a: unknown) => unknown;
-        for (const a of args) r = r(a);
+        let r: unknown = f;
+        for (const a of args) r = (r as (a: unknown) => unknown)(a);
         return r;
       };
     const curriedDouble = (x: number) => (y: number) => x * y;
