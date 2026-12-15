@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { analyzeScriptHeuristic } from "../src/rewrite.js";
+import { analyzeScript } from "../src/rewrite.js";
 import { envInt } from "./support/env.js";
 import { expectedOut1, expectedOut2, moduleArb, renderModule, MODULE_NAME } from "./arbitraries/reactiveModule.js";
 
@@ -8,8 +8,12 @@ import { expectedOut1, expectedOut2, moduleArb, renderModule, MODULE_NAME } from
  * The real purs compiler as a semantic oracle: compile generated modules,
  * execute the output and compare with values computed from the generator.
  * Runs in the `integration` project (it needs spago); FC_ORACLE_RUNS scales it.
+ * It analyzes with `analyzeScript`, the production path (tree-sitter first,
+ * heuristic fallback), so the compiled module is the one users get.
  */
-const ORACLE_RUNS = envInt("FC_ORACLE_RUNS") ?? 6;
+const ORACLE_RUNS = envInt("FC_ORACLE_RUNS", { min: 1 }) ?? 6;
+// A cold spago build dominates the first run; later runs are cache-warm.
+const ORACLE_TIMEOUT = Math.max(300_000, ORACLE_RUNS * 60_000);
 
 describe("property: compile oracle runs the generated counterparts", () => {
   it(
@@ -20,7 +24,7 @@ describe("property: compile oracle runs the generated counterparts", () => {
       await fc.assert(
         fc.asyncProperty(moduleArb, async (m) => {
           const fragment = renderModule(m);
-          const analyzed = analyzeScriptHeuristic(fragment, MODULE_NAME);
+          const analyzed = await analyzeScript(fragment, MODULE_NAME);
           const { bundlePath } = await compilePurescriptModule(
             {
               moduleName: analyzed.moduleName,
@@ -46,6 +50,6 @@ describe("property: compile oracle runs the generated counterparts", () => {
         { numRuns: ORACLE_RUNS },
       );
     },
-    300000,
+    ORACLE_TIMEOUT,
   );
 });

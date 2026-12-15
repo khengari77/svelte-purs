@@ -40,7 +40,7 @@ export function renderModule(m: {
   op2: string;
   d: number;
   e: number;
-}, sep: string = "\n"): string {
+}, separator: string = "\n"): string {
   return [
     "add :: Int -> Int -> Int",
     "add x y = x + y",
@@ -65,7 +65,7 @@ export function renderModule(m: {
     "  n <- read r2",
     `  pure ((m ${m.op2} ${lit(m.d)}) * (n * ${lit(m.e)}))`,
     "",
-  ].join(sep);
+  ].join(separator);
 }
 
 export function expectedOut1(m: { a: number; c: number; op1: string }): number {

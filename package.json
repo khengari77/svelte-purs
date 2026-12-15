@@ -16,7 +16,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "prepare": "npm run build",
-    "typecheck": "tsc -p tsconfig.test.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json",
     "lint": "eslint .",
     "lint:package": "publint && attw --pack . --profile esm-only",
     "test": "vitest run",
@@ -24,6 +24,9 @@
     "test:integration": "vitest run --project integration",
     "test:coverage": "vitest run --coverage",
     "test:watch": "vitest"
+  },
+  "engines": {
+    "node": ">=22.5"
   },
   "workspaces": [
     "create-svelte-purs",

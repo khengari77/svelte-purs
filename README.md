@@ -289,12 +289,21 @@ instance script is an error.
 
 ## Development
 
+Requires Node 22.5 or newer (spago 1.0.4 needs it).
+
 ```sh
 npm install
 npm run build     # compile TypeScript
 npm test          # full test suite (vitest)
 npm run test:fast # unit + property suites (no spago)
+npm run typecheck # build config and tests
+npm run lint
 ```
+
+A new test file runs in the `integration` project (serial, spago allowed)
+unless `vitest.workspace.ts` lists it under `unit` or `property`, or it lives
+in `test/unit/` or `test/property/`. Only put a file there if it never runs
+spago, purs, npm or the scaffolder.
 
 The examples live next to this repo and use the built `dist`:
 
