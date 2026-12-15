@@ -88,7 +88,8 @@ jobs:
       - run: npm run test:coverage
         env:
           FC_SEED: "1"
-          # Tests that mkdtemp under os.tmpdir() land here, so a failure's
+          # Tests that mkdtemp under os.tmpdir() land here, and with CI set
+          # they keep their dirs (test/support/tmp.ts), so a failure's
           # workspaces can be uploaded below.
           TMPDIR: ${{ runner.temp }}
       - name: Upload generated workspaces
@@ -101,8 +102,10 @@ jobs:
             node_modules/.cache/svelte-purs*/**/src/**
             ${{ runner.temp }}/svelte-purs-*/**/spago.yaml
             ${{ runner.temp }}/svelte-purs-*/**/src/**
-            !**/.spago/**
-            !**/output/**
+            !node_modules/.cache/**/.spago/**
+            !node_modules/.cache/**/output/**
+            !${{ runner.temp }}/**/.spago/**
+            !${{ runner.temp }}/**/output/**
           # node_modules/.cache is a dot-directory; without this nothing matches.
           include-hidden-files: true
           if-no-files-found: warn

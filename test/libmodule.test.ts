@@ -2,6 +2,7 @@ import { describe, expect, it, beforeAll, afterAll } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { removeTmpDir } from "./support/tmp.js";
 import {
   analyzeScript,
   compileLibModule,
@@ -46,7 +47,7 @@ describe("compileLibModule: expose library PureScript to plain JS", () => {
   });
 
   afterAll(() => {
-    fs.rmSync(TMP, { recursive: true, force: true });
+    removeTmpDir(TMP);
   });
 
   it("bundles a library module and exports its top-level names", async () => {

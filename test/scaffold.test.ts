@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { removeTmpDir } from "./support/tmp.js";
 
 const cliPath = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -23,7 +24,7 @@ describe("create-svelte-purs", () => {
   });
 
   afterAll(() => {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    removeTmpDir(tmp);
   });
 
   it("scaffolds the expected file tree", () => {

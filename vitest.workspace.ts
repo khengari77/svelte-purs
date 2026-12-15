@@ -18,7 +18,8 @@ const unit = [
 ];
 const property = ["test/properties.test.ts", "test/property/**/*.test.ts"];
 
-// Property timeouts scale with FC_NUM_RUNS (default 100).
+// The `property` timeout scales with FC_NUM_RUNS (default 100). Integration
+// has a fixed 300 s; the compile oracle sizes its own from FC_ORACLE_RUNS.
 const runScale = Math.max(1, (envInt("FC_NUM_RUNS", { min: 1 }) ?? 100) / 100);
 
 export default defineWorkspace([
