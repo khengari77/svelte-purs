@@ -106,12 +106,18 @@ function skipTrivia(text: string, i: number): number {
   return j;
 }
 
+interface ExpressionScan {
+  ranges: Range[];
+  /** Offset of a `{` whose expression never closes; scanning stopped there. */
+  unbalancedAt: number | null;
+}
+
 /**
  * Finds the `{...}` expressions Svelte will evaluate, skipping script/style
  * bodies and HTML comments. Balanced braces are found with string, template,
  * comment and regex awareness so `{ fn("}") }` does not close early.
  */
-function expressionRanges(content: string): Range[] {
+function expressionRanges(content: string): ExpressionScan {
   const skips = skippedRanges(content);
   const ranges: Range[] = [];
   let i = 0;
@@ -159,14 +165,17 @@ function expressionRanges(content: string): Range[] {
       }
       if (c === "{") depth++;
       else if (c === "}") depth--;
-      if (depth > 0 || c !== "}") previous = c;
+      // Whitespace is not a token: after `( ` or `= ` a `/` starts a regex.
+      if (!/\s/.test(c)) previous = c;
       j++;
     }
-    if (depth !== 0) break; // unbalanced: let Svelte report it
+    // No closing brace means no known end, so nothing after this point can
+    // be scanned. The caller reports it instead of passing it.
+    if (depth !== 0) return { ranges, unbalancedAt: i };
     ranges.push({ start, end: j - 1 });
     i = j;
   }
-  return ranges;
+  return { ranges, unbalancedAt: null };
 }
 
 interface CallGroup {
@@ -326,10 +335,21 @@ function pluralArgs(n: number): string {
  * This is deliberately a small scanner rather than a JavaScript parser: it only
  * needs call heads and top-level argument counts, and it must not trip over the
  * PureScript script blocks in the same file.
+ *
+ * Throws on the first error. Returns warnings, one per part of the markup the
+ * scanner could not check, so a scan that gave up never reads as a pass.
  */
-export function validateMarkup(content: string, filename: string, callables: MarkupCallables): void {
-  if (callables.size === 0) return;
-  const expressions = expressionRanges(content);
+export function validateMarkup(content: string, filename: string, callables: MarkupCallables): string[] {
+  if (callables.size === 0) return [];
+  const { ranges: expressions, unbalancedAt } = expressionRanges(content);
+  const warnings: string[] = [];
+  if (unbalancedAt !== null) {
+    const { line, column } = lineColumnAt(content, unbalancedAt);
+    warnings.push(
+      `${filename}:${line}:${column} - svelte-purs could not find where this markup expression ends, ` +
+        "so calls from here to the end of the file were not checked.",
+    );
+  }
   const blockShadowed = shadowedNames(expressions, content);
 
   for (const range of expressions) {
@@ -461,4 +481,5 @@ export function validateMarkup(content: string, filename: string, callables: Mar
       i = candidateEnd;
     }
   }
+  return warnings;
 }

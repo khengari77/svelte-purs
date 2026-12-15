@@ -189,7 +189,9 @@ export function purescript(options: PreprocessOptions = {}) {
         startLineForContent(input.content, purescriptBlock.content, contentStartOffset),
         options,
       );
-      validateMarkup(input.content, input.filename, transformed.callables);
+      for (const warning of validateMarkup(input.content, input.filename, transformed.callables)) {
+        console.warn(warning);
+      }
       const generated = transformed.code;
 
       const companions = blocks.filter((b) => !b.isPurescript && !b.moduleContext);
